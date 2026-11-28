@@ -13,6 +13,7 @@ export const getServicesSchema = z.object({
 });
 
 export const createServiceSchema = z.object({
+  serviceName: z.string().max(100).optional().nullable(),
   serviceType: z.enum(["FREE", "DISCOUNTED"]),
   serviceDetail: z.string().min(10),
   contactNumber: z.string(),
@@ -47,6 +48,7 @@ export const createServiceSchema = z.object({
 });
 
 export const updateServiceSchema = z.object({
+  serviceName: z.string().max(100).optional().nullable(),
   serviceType: z.enum(["FREE", "DISCOUNTED"]).optional(),
   serviceDetail: z.string().min(10).optional(),
   contactNumber: z.string().optional(),

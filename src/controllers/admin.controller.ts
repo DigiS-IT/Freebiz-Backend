@@ -331,7 +331,7 @@ export const getDashboard = async (req: Request, res: Response, next: NextFuncti
 
           return {
             id: s.id,
-            name: s.serviceDetail.split(' - ')[0] || (s.serviceType === 'FREE' ? 'Free Service Pass' : 'Discounted Service Session'),
+            name: s.serviceName || s.serviceDetail.split(' - ')[0] || (s.serviceType === 'FREE' ? 'Free Service Pass' : 'Discounted Service Session'),
             spName: s.serviceProvider.businessName,
             description: s.specialInstructions || s.serviceDetail || 'Service offered by provider',
             type: s.serviceType,
@@ -531,7 +531,7 @@ export const getProviders = async (req: Request, res: Response, next: NextFuncti
         registeredOn: p.createdAt.toISOString(),
         services: p.services.map((s) => ({
           id: s.id,
-          name: s.serviceDetail || (s.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service'),
+          name: s.serviceName || s.serviceDetail || (s.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service'),
           type: s.serviceType.toLowerCase(),
           discountPercentage: s.discountPercentage,
         })),

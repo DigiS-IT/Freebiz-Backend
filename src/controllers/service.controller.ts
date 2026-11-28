@@ -285,6 +285,7 @@ export const getServices = async (
           id: s.id,
           businessName: s.serviceProvider.businessName,
           serviceType: s.serviceType,
+          serviceName: s.serviceName || (s.serviceType === "FREE" ? "Free Service" : "Discounted Service"),
           serviceDetail: s.serviceDetail,
           contactNumber: s.contactNumber,
           address: s.address,
@@ -546,6 +547,7 @@ export const getServiceById = async (
         id: service.id,
         businessName: service.serviceProvider.businessName,
         serviceType: service.serviceType,
+        serviceName: service.serviceName || (service.serviceType === "FREE" ? "Free Service" : "Discounted Service"),
         serviceDetail: service.serviceDetail,
         contactNumber: service.contactNumber,
         address: service.address,
@@ -697,6 +699,7 @@ export const createService = async (
     }
 
     const {
+      serviceName,
       serviceType,
       serviceDetail,
       contactNumber,
@@ -750,6 +753,7 @@ export const createService = async (
       service = await prisma.service.update({
         where: { id: existingDeletedService.id },
         data: {
+          serviceName: serviceName ? serviceName.trim().slice(0, 100) : null,
           serviceDetail: serviceDetail.trim(),
           contactNumber,
           address,
@@ -793,6 +797,7 @@ export const createService = async (
         data: {
           serviceProviderId: spId,
           serviceType,
+          serviceName: serviceName ? serviceName.trim().slice(0, 100) : null,
           serviceDetail: serviceDetail.trim(),
           contactNumber,
           address,
@@ -880,6 +885,7 @@ export const updateService = async (
 
     const { id } = req.params;
     const {
+      serviceName,
       serviceType,
       serviceDetail,
       contactNumber,
@@ -941,6 +947,12 @@ export const updateService = async (
       where: { id },
       data: {
         serviceType,
+        serviceName:
+          serviceName !== undefined
+            ? serviceName
+              ? serviceName.trim().slice(0, 100)
+              : null
+            : undefined,
         serviceDetail,
         contactNumber,
         address,

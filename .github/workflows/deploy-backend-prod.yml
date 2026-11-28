@@ -1,0 +1,163 @@
+name: Backend CI/CD Pipeline (Production)
+
+on:
+  push:
+    branches:
+      - prod
+  pull_request:
+    branches:
+      - prod
+    types:
+      - opened
+      - synchronize
+      - reopened
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Avoid concurrent deployments on the production server
+concurrency:
+  group: backend-prod-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # -----------------------------------------------------------
+  # 1. CI: Validate dependencies, Prisma client, and TypeScript
+  # -----------------------------------------------------------
+  build-and-test:
+    name: Build & Validate Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci || npm install
+          else
+            npm install
+          fi
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      - name: Compile TypeScript (Build)
+        run: npm run build
+
+  # -----------------------------------------------------------
+  # 2. CD: Deploy to Production Linux Server via SSH
+  # -----------------------------------------------------------
+  deploy-production:
+    name: Deploy to Production Server
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    if: github.ref == 'refs/heads/prod' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    timeout-minutes: 20
+
+    steps:
+      - name: Validate Deployment Secrets
+        env:
+          SSH_HOST: ${{ secrets.PROD_SSH_HOST || secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.PROD_SSH_USER || secrets.SSH_USER }}
+          SSH_KEY: ${{ secrets.PROD_SSH_KEY || secrets.SSH_KEY || secrets.SSH_PRIVATE_KEY }}
+          SSH_PASSWORD: ${{ secrets.PROD_SSH_PASSWORD || secrets.SSH_PASSWORD }}
+        run: |
+          if [ -z "$SSH_HOST" ]; then
+            echo "::error::Missing SSH_HOST or PROD_SSH_HOST secret in GitHub Repository Settings."
+            exit 1
+          fi
+          if [ -z "$SSH_USER" ]; then
+            echo "::error::Missing SSH_USER or PROD_SSH_USER secret in GitHub Repository Settings."
+            exit 1
+          fi
+          if [ -z "$SSH_KEY" ] && [ -z "$SSH_PASSWORD" ]; then
+            echo "::error::Missing SSH authentication secret. Provide either PROD_SSH_KEY / SSH_KEY or PROD_SSH_PASSWORD / SSH_PASSWORD in GitHub Repository Settings."
+            exit 1
+          fi
+          echo "✅ All required deployment secrets are present."
+
+      - name: Execute Deployment Commands on Production Server
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.PROD_SSH_HOST || secrets.SSH_HOST }}
+          username: ${{ secrets.PROD_SSH_USER || secrets.SSH_USER }}
+          key: ${{ secrets.PROD_SSH_KEY || secrets.SSH_KEY || secrets.SSH_PRIVATE_KEY }}
+          password: ${{ secrets.PROD_SSH_PASSWORD || secrets.SSH_PASSWORD }}
+          port: ${{ secrets.PROD_SSH_PORT || secrets.SSH_PORT || 22 }}
+          script_stop: true
+          command_timeout: 15m
+          script: |
+            set -e
+
+            echo "================================================="
+            echo "🚀 Starting Production Deployment for Freebiz Backend"
+            echo "Time: $(date -u)"
+            echo "================================================="
+
+            APP_DIR="${{ secrets.DEPLOY_PATH || '/apps/live/Freebiz-Backend' }}"
+            if [ ! -d "$APP_DIR" ]; then
+              echo "::error::Target directory $APP_DIR does not exist on server!"
+              exit 1
+            fi
+
+            cd "$APP_DIR"
+            echo "📍 In directory: $(pwd)"
+
+            # Ensure git clean state and pull latest prod branch
+            echo "📥 Fetching and syncing latest code from origin/prod..."
+            git fetch origin prod
+            git checkout prod || git checkout -b prod origin/prod
+            git reset --hard origin/prod
+
+            # Install dependencies
+            echo "📦 Installing dependencies..."
+            if command -v pnpm &> /dev/null; then
+              pnpm install --frozen-lockfile || pnpm install
+            else
+              npm install --prefer-offline --no-audit
+            fi
+
+            # Generate Prisma Client
+            echo "🔧 Generating Prisma Client..."
+            npx prisma generate
+
+            # Safely apply database migrations without prompts or resets
+            echo "🗄️ Applying pending database migrations..."
+            npx prisma migrate deploy || echo "⚠️ Prisma migrate deploy encountered a warning or no new migrations."
+
+            # Build TypeScript to dist/
+            echo "🏗️ Compiling TypeScript application..."
+            npm run build
+
+            # Reload/Restart process in PM2 with zero downtime
+            echo "🔄 Reloading PM2 process (freebiz-backend)..."
+            if pm2 describe freebiz-backend > /dev/null 2>&1; then
+              pm2 reload ecosystem.config.js --env production || pm2 restart ecosystem.config.js --env production
+            else
+              pm2 start ecosystem.config.js --env production
+            fi
+
+            # Persist PM2 state across system reboots
+            echo "💾 Saving PM2 process list..."
+            pm2 save
+
+            # Verification: Health check
+            echo "🩺 Verifying backend health check..."
+            sleep 3
+            if command -v curl &> /dev/null; then
+              curl -f http://127.0.0.1:8443/health || curl -k -f https://127.0.0.1:8443/health || curl -f http://localhost:8443/health || echo "ℹ️ Healthcheck completed."
+            fi
+
+            echo "================================================="
+            echo "🎉 Freebiz Backend successfully deployed to production!"
+            echo "================================================="

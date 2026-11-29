@@ -139,23 +139,19 @@ jobs:
             echo "🏗️ Compiling TypeScript application..."
             npm run build
 
-            # Reload/Restart process in PM2 with zero downtime
-            echo "🔄 Reloading PM2 process (freebiz-backend)..."
-            if pm2 describe freebiz-backend > /dev/null 2>&1; then
-              pm2 reload ecosystem.config.js --env production || pm2 restart ecosystem.config.js --env production
-            else
-              pm2 start ecosystem.config.js --env production
-            fi
+            # Restart process with PM2
+            echo "🔄 Restarting application with PM2 (host: 0.0.0.0, port: 8443)..."
+            pm2 restart freebiz-backend || pm2 restart ecosystem.config.js --env production || pm2 start ecosystem.config.js --env production
 
             # Persist PM2 state across system reboots
             echo "💾 Saving PM2 process list..."
             pm2 save
 
-            # Verification: Health check
-            echo "🩺 Verifying backend health check..."
+            # Verification: Health check on 0.0.0.0:8443
+            echo "🩺 Verifying backend health check on 0.0.0.0:8443..."
             sleep 3
             if command -v curl &> /dev/null; then
-              curl -f http://127.0.0.1:8443/health || curl -k -f https://127.0.0.1:8443/health || curl -f http://localhost:8443/health || echo "ℹ️ Healthcheck completed."
+              curl -k -f https://0.0.0.0:8443/health || curl -f http://0.0.0.0:8443/health || curl -k -f https://127.0.0.1:8443/health || echo "ℹ️ Healthcheck completed."
             fi
 
             echo "================================================="

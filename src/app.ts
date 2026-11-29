@@ -24,8 +24,8 @@ const app: Express = express();
 // ENVIRONMENT & SERVER CONFIGURATION
 // ============================================
 const isProduction = process.env.NODE_ENV === 'production';
-const HOST = isProduction ? '0.0.0.0' : (process.env.HOST || '0.0.0.0');
-const PORT = Number(process.env.PORT) || (isProduction ? 6000 : 3000);
+const HOST = process.env.HOST || '0.0.0.0';
+const PORT = Number(process.env.PORT) || 8443;
 const API_PREFIX = process.env.API_PREFIX || '/api/v1';
 
 // Certbot SSL certificate paths for production

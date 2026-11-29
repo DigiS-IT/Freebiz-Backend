@@ -134,8 +134,8 @@ jobs:
             # Ensure git clean state and pull latest prod branch seamlessly
             echo "📥 Fetching and syncing latest code from origin/prod..."
             git fetch "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" prod || git fetch origin prod
-            git checkout -B prod FETCH_HEAD
-            git reset --hard FETCH_HEAD
+            git reset --hard HEAD
+            git checkout -f -B prod FETCH_HEAD
 
             # Write .env file from BACKEND_ENV secret if provided
             if [ -n "$ENV_B64" ]; then

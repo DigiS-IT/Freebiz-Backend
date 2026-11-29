@@ -86,14 +86,32 @@ jobs:
           fi
           echo "✅ All required deployment secrets are present."
 
+      - name: Prepare BACKEND_ENV Secret
+        id: env_prep
+        env:
+          RAW_ENV: ${{ secrets.BACKEND_ENV }}
+        run: |
+          if [ -n "$RAW_ENV" ]; then
+            # Base64 encode without line breaks to safely pass through SSH
+            B64=$(printf '%s' "$RAW_ENV" | base64 -w 0)
+            echo "ENV_B64=$B64" >> "$GITHUB_OUTPUT"
+            echo "✅ BACKEND_ENV secret found and encoded."
+          else
+            echo "ENV_B64=" >> "$GITHUB_OUTPUT"
+            echo "ℹ️ No BACKEND_ENV secret provided; keeping existing .env on the server."
+          fi
+
       - name: Execute Deployment Commands on Production Server
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          ENV_B64: ${{ steps.env_prep.outputs.ENV_B64 }}
         with:
           host: ${{ secrets.PROD_SSH_HOST || secrets.SSH_HOST }}
           username: ${{ secrets.PROD_SSH_USER || secrets.SSH_USER }}
           key: ${{ secrets.PROD_SSH_KEY || secrets.SSH_KEY || secrets.SSH_PRIVATE_KEY }}
           password: ${{ secrets.PROD_SSH_PASSWORD || secrets.SSH_PASSWORD }}
           port: ${{ secrets.PROD_SSH_PORT || secrets.SSH_PORT || 22 }}
+          envs: ENV_B64
           script_stop: true
           command_timeout: 15m
           script: |
@@ -118,6 +136,14 @@ jobs:
             git fetch "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" prod || git fetch origin prod
             git checkout -B prod FETCH_HEAD
             git reset --hard FETCH_HEAD
+
+            # Write .env file from BACKEND_ENV secret if provided
+            if [ -n "$ENV_B64" ]; then
+              echo "📝 Updating .env file from BACKEND_ENV secret..."
+              printf '%s' "$ENV_B64" | base64 -d > .env
+              chmod 600 .env
+              echo "✅ .env updated successfully."
+            fi
 
             # Install dependencies
             echo "📦 Installing npm dependencies..."

@@ -800,7 +800,11 @@ export const createSpSlot = async (req: AuthRequest, res: Response, next: NextFu
             perPersonMaxRegistration: schedule.perPersonMaxRegistration,
             weeklySchedule: schedule.weeklySchedule as unknown as Prisma.InputJsonValue,
             timeSlots: schedule.timeSlots as unknown as Prisma.InputJsonValue,
-          } : {}),
+          } : {
+            slotIntervalMinutes: 60,
+            perSlotCount: 1,
+            perPersonMaxRegistration: Number(perPersonMaxRegistration ?? 1),
+          }),
           isActive: true,
         },
       });
@@ -938,6 +942,7 @@ export const updateSpSlot = async (req: AuthRequest, res: Response, next: NextFu
         } : intervalEnabled === false ? {
           slotIntervalMinutes: 60,
           perSlotCount: 1,
+          perPersonMaxRegistration: Number(perPersonMaxRegistration ?? 1),
           weeklySchedule: Prisma.DbNull,
           timeSlots: Prisma.DbNull,
         } : {}),

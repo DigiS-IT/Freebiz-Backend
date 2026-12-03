@@ -979,6 +979,60 @@ export const updateSpSlot = async (req: AuthRequest, res: Response, next: NextFu
   }
 };
 
+// Delete a slot (soft-delete only the slot, NOT the service)
+export const deleteSpSlot = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const spId = req.user!.serviceProviderId;
+    if (!spId) {
+      throw new AppError('Service provider profile not found', 400);
+    }
+
+    const { id } = req.params;
+    if (!id) {
+      throw new AppError('Slot ID is required', 400);
+    }
+
+    // Verify slot belongs to SP's service
+    const slot = await prisma.serviceSlot.findFirst({
+      where: {
+        id,
+        service: { serviceProviderId: spId },
+        isDeleted: false,
+      },
+      include: {
+        service: { select: { id: true, serviceDetail: true, serviceType: true } },
+      },
+    });
+
+    if (!slot) {
+      throw new AppError('Slot not found or unauthorized', 404);
+    }
+
+    const now = new Date();
+
+    // Soft-delete only the slot, NOT the service
+    await prisma.serviceSlot.update({
+      where: { id },
+      data: {
+        isActive: false,
+        isDeleted: true,
+        deletedAt: now,
+      },
+    });
+
+    res.status(200).json({
+      success: true,
+      message: 'Slot deleted successfully',
+      slot: {
+        id: slot.id,
+        serviceId: slot.serviceId,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // Create a new standard Service Provider user (MOBILE_SP / employee) under the Super SP's business profile
 export const createSpUser = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {

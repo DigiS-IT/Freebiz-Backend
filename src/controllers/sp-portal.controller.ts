@@ -801,7 +801,11 @@ export const createSpSlot = async (req: AuthRequest, res: Response, next: NextFu
             perPersonMaxRegistration: schedule.perPersonMaxRegistration,
             weeklySchedule: schedule.weeklySchedule as unknown as Prisma.InputJsonValue,
             timeSlots: schedule.timeSlots as unknown as Prisma.InputJsonValue,
-          } : {}),
+          } : {
+            slotIntervalMinutes: 60,
+            perSlotCount: 1,
+            perPersonMaxRegistration: Number(perPersonMaxRegistration ?? 1),
+          }),
           isActive: true,
         },
       });
@@ -939,6 +943,7 @@ export const updateSpSlot = async (req: AuthRequest, res: Response, next: NextFu
         } : intervalEnabled === false ? {
           slotIntervalMinutes: 60,
           perSlotCount: 1,
+          perPersonMaxRegistration: Number(perPersonMaxRegistration ?? 1),
           weeklySchedule: Prisma.DbNull,
           timeSlots: Prisma.DbNull,
         } : {}),
@@ -974,6 +979,60 @@ export const updateSpSlot = async (req: AuthRequest, res: Response, next: NextFu
         updatedAt: updated.updatedAt.toISOString(),
       },
       totalCount: counts.totalCount,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// Delete a slot (soft-delete only the slot, NOT the service)
+export const deleteSpSlot = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const spId = req.user!.serviceProviderId;
+    if (!spId) {
+      throw new AppError('Service provider profile not found', 400);
+    }
+
+    const { id } = req.params;
+    if (!id) {
+      throw new AppError('Slot ID is required', 400);
+    }
+
+    // Verify slot belongs to SP's service
+    const slot = await prisma.serviceSlot.findFirst({
+      where: {
+        id,
+        service: { serviceProviderId: spId },
+        isDeleted: false,
+      },
+      include: {
+        service: { select: { id: true, serviceDetail: true, serviceType: true } },
+      },
+    });
+
+    if (!slot) {
+      throw new AppError('Slot not found or unauthorized', 404);
+    }
+
+    const now = new Date();
+
+    // Soft-delete only the slot, NOT the service
+    await prisma.serviceSlot.update({
+      where: { id },
+      data: {
+        isActive: false,
+        isDeleted: true,
+        deletedAt: now,
+      },
+    });
+
+    res.status(200).json({
+      success: true,
+      message: 'Slot deleted successfully',
+      slot: {
+        id: slot.id,
+        serviceId: slot.serviceId,
+      },
     });
   } catch (error) {
     next(error);

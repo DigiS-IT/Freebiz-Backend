@@ -27,6 +27,7 @@ router.put('/staff/:userId/password', authenticate, spSuperAdminOnly, spControll
 router.get('/slots', authenticate, spOrSuperAdmin, spController.getSpSlots);
 router.post('/slots', authenticate, spOrSuperAdmin, spController.createSpSlot);
 router.put('/slots', authenticate, spOrSuperAdmin, spController.updateSpSlot);
+router.delete('/slots/:id', authenticate, spOrSuperAdmin, spController.deleteSpSlot);
 
 // Services management
 router.get('/services', authenticate, spOrSuperAdmin, spController.getSpSlots);

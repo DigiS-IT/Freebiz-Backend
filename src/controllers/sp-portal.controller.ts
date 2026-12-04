@@ -445,6 +445,12 @@ export const getSpProfile = async (req: AuthRequest, res: Response, next: NextFu
     // existing service instead of ServiceProviderProfile.primaryContact.
     const primaryContact =
       provider.primaryContact || provider.users[0]?.phone || provider.services[0]?.contactNumber || null;
+    // Keep the business secondary contact in a consistent phone format for
+    // consumers such as the Service Details form's "Get Secondary Contact" action.
+    const secondaryContactDigits = provider.secondaryContact?.replace(/\D/g, '') || '';
+    const secondaryContact = secondaryContactDigits
+      ? secondaryContactDigits.slice(-10)
+      : null;
     const currentAccount = await prisma.user.findUnique({
       where: { id: req.user!.id },
       select: { profilePic: true },
@@ -456,7 +462,7 @@ export const getSpProfile = async (req: AuthRequest, res: Response, next: NextFu
         id: provider.id,
         businessName: provider.businessName,
         primaryContact,
-        secondaryContact: provider.secondaryContact,
+        secondaryContact,
         address: provider.address,
         city: provider.city,
         latitude: provider.latitude,

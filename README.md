@@ -75,6 +75,12 @@ The following numbers automatically accept OTP **`123456`**:
 
 ## Core Features & Architecture Rules
 
+## Production deployment
+
+The GitHub Actions workflow in `.github/workflows/deploy-backend-prod.yml` validates pull requests to `prod` and deploys pushes to `prod` (or a manual `workflow_dispatch`). Configure `PROD_SSH_HOST`, `PROD_SSH_USER`, and either `PROD_SSH_KEY` or `PROD_SSH_PASSWORD` as repository secrets. Optionally configure `PROD_SSH_PORT` and `BACKEND_ENV`; if `BACKEND_ENV` is not set, the workflow keeps the server's existing `.env` file. The production server must have Node.js 20, npm, Git access to this repository, PM2, and the backend checkout at `/apps/live/Freebiz-Backend`.
+
+Each deployment runs `npm ci`, generates Prisma Client, applies committed pending migrations with `npm run prisma:migrate:deploy`, builds the backend, reloads/starts PM2, and checks `/health`. Prisma's deploy command does nothing when there are no pending migrations. A migration, build, PM2, or health-check failure fails the deployment; the workflow does not hide migration errors. Keep migrations backward-compatible with the currently running app during rollout, and commit migration files with the code that needs them.
+
 1. **"One Service. One Slot."**:
    - Each service can have exactly one active slot date range (`fromDate` to `toDate`) with a configured `dailyCount`.
 2. **Customer Daily Booking Limit**:

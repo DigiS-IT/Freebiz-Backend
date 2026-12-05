@@ -41,15 +41,10 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci || npm install
-          else
-            npm install
-          fi
+        run: npm ci
 
       - name: Generate Prisma Client
-        run: npx prisma generate
+        run: npm run prisma:generate
 
       - name: Compile TypeScript (Build)
         run: npm run build
@@ -147,15 +142,15 @@ jobs:
 
             # Install dependencies
             echo "📦 Installing npm dependencies..."
-            npm install
+            npm ci
 
             # Generate Prisma Client
             echo "🔧 Generating Prisma Client..."
-            npx prisma generate
+            npm run prisma:generate
 
-            # Safely apply database migrations without prompts or resets
+            # Applies only committed, pending migrations; any error stops deployment.
             echo "🗄️ Applying pending database migrations..."
-            npx prisma migrate deploy || echo "⚠️ Prisma migrate deploy encountered a warning or no new migrations."
+            npm run prisma:migrate:deploy
 
             # Build TypeScript to dist/
             echo "🏗️ Compiling TypeScript application..."
@@ -163,18 +158,25 @@ jobs:
 
             # Restart process with PM2
             echo "🔄 Restarting application with PM2 (host: 0.0.0.0, port: 8443)..."
-            pm2 restart freebiz-backend || pm2 restart ecosystem.config.js --env production || pm2 start ecosystem.config.js --env production
+            pm2 startOrReload ecosystem.config.js --env production --update-env
 
             # Persist PM2 state across system reboots
             echo "💾 Saving PM2 process list..."
             pm2 save
 
-            # Verification: Health check on 0.0.0.0:8443
-            echo "🩺 Verifying backend health check on 0.0.0.0:8443..."
-            sleep 3
-            if command -v curl &> /dev/null; then
-              curl -k -f https://0.0.0.0:8443/health || curl -f http://0.0.0.0:8443/health || curl -k -f https://127.0.0.1:8443/health || echo "ℹ️ Healthcheck completed."
-            fi
+            # A failed health check fails the deployment so a broken release is visible.
+            echo "🩺 Verifying backend health check..."
+            for attempt in $(seq 1 10); do
+              if curl --silent --show-error --fail --insecure https://127.0.0.1:8443/health || curl --silent --show-error --fail http://127.0.0.1:8443/health; then
+                break
+              fi
+              if [ "$attempt" -eq 10 ]; then
+                echo "::error::Backend health check failed after deployment."
+                pm2 logs freebiz-backend --lines 100 --nostream || true
+                exit 1
+              fi
+              sleep 3
+            done
 
             echo "================================================="
             echo "🎉 Freebiz Backend successfully deployed to production!"

@@ -702,7 +702,6 @@ export const createService = async (
     const {
       serviceName,
       serviceType,
-      serviceName,
       serviceDetail,
       contactNumber,
       address,
@@ -903,7 +902,6 @@ export const updateService = async (
     const {
       serviceName,
       serviceType,
-      serviceName,
       serviceDetail,
       contactNumber,
       address,

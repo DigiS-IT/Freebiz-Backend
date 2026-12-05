@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import * as spController from '../controllers/sp-portal.controller';
 import * as serviceController from '../controllers/service.controller';
+import * as serviceApprovalController from '../controllers/service-approval.controller';
 import { authenticate } from '../middlewares/auth.middleware';
 import { spOnly, spSuperAdminOnly, spOrSuperAdmin } from '../middlewares/role.middleware';
 
@@ -30,6 +31,7 @@ router.put('/slots', authenticate, spOrSuperAdmin, spController.updateSpSlot);
 router.delete('/slots/:id', authenticate, spOrSuperAdmin, spController.deleteSpSlot);
 
 // Services management
+router.get('/service-approval-requests', authenticate, spOnly, serviceApprovalController.listMyRequests);
 router.get('/services', authenticate, spOrSuperAdmin, spController.getSpSlots);
 router.post('/services', authenticate, spOrSuperAdmin, serviceController.createService);
 router.put('/services/:id', authenticate, spOrSuperAdmin, serviceController.updateService);

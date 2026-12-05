@@ -27,6 +27,12 @@ enum ServiceType {
   DISCOUNTED
 }
 
+enum ServiceApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
 enum BookingStatus {
   BOOKED
   USED
@@ -235,6 +241,25 @@ model Service {
   @@index([serviceType])
   @@index([latitude, longitude])
   @@index([parentId])
+}
+
+model ServiceApprovalRequest {
+  id                String                @id @default(uuid())
+  serviceId         String?
+  serviceProviderId String
+  submittedById     String
+  reviewedById      String?
+  status            ServiceApprovalStatus @default(PENDING)
+  requestType       String
+  payload           Json
+  reviewComment     String?               @db.Text
+  submittedAt       DateTime              @default(now())
+  reviewedAt        DateTime?
+  updatedAt         DateTime              @updatedAt
+
+  @@index([status, submittedAt])
+  @@index([serviceProviderId, status])
+  @@index([serviceId, submittedAt])
 }
 
 model ServiceMedia {

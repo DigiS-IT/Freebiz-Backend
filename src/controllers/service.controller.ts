@@ -11,6 +11,7 @@ import {
 import { AuthRequest } from "../middlewares/auth.middleware";
 import { findNearbyServices } from "../utils/geo";
 import { getSlotCapacityForDate } from "../utils/slot-schedule";
+import { submitRequest } from "./service-approval.controller";
 
 // ============================================
 // GET SERVICES FOR CUSTOMER (With Location)
@@ -701,6 +702,7 @@ export const createService = async (
     const {
       serviceName,
       serviceType,
+      serviceName,
       serviceDetail,
       contactNumber,
       address,
@@ -729,6 +731,20 @@ export const createService = async (
       : [];
     if (photos.length < 3) {
       throw new AppError("At least 3 photos are mandatory", 400);
+    }
+
+    // Provider submissions remain private until a Super Admin approves them.
+    if (!isSuperAdmin) {
+      const discountPercentage = serviceType === "DISCOUNTED" && actualPrice && discountedPrice
+        ? Math.round(((actualPrice - discountedPrice) / actualPrice) * 100)
+        : null;
+      return submitRequest(req, null, {
+        serviceType, serviceName: typeof serviceName === 'string' ? serviceName.trim() : '', serviceDetail, contactNumber, address, city,
+        latitude: Number(latitude), longitude: Number(longitude), specialInstructions,
+        termsAndConditions, actualPrice: serviceType === "FREE" ? null : actualPrice,
+        discountedPrice: serviceType === "FREE" ? null : discountedPrice,
+        discountPercentage, parentId, startDate, endDate, media,
+      }, res);
     }
 
     let discountPercentage = null;
@@ -887,6 +903,7 @@ export const updateService = async (
     const {
       serviceName,
       serviceType,
+      serviceName,
       serviceDetail,
       contactNumber,
       address,
@@ -912,6 +929,35 @@ export const updateService = async (
 
     if (!existingService) {
       throw new AppError("Service not found", 404);
+    }
+
+    if (!isSuperAdmin) {
+      const existingMedia = await prisma.serviceMedia.findMany({ where: { serviceId: id }, orderBy: { order: 'asc' } });
+      const nextType = serviceType || existingService.serviceType;
+      const nextActual = actualPrice !== undefined ? actualPrice : existingService.actualPrice;
+      const nextDiscounted = discountedPrice !== undefined ? discountedPrice : existingService.discountedPrice;
+      const discountPercentage = nextType === 'DISCOUNTED' && nextActual && nextDiscounted
+        ? Math.round(((Number(nextActual) - Number(nextDiscounted)) / Number(nextActual)) * 100)
+        : null;
+      return submitRequest(req, id, {
+        serviceType: nextType,
+        serviceName: typeof serviceName === 'string' ? serviceName.trim() : undefined,
+        serviceDetail: serviceDetail ?? existingService.serviceDetail,
+        contactNumber: contactNumber ?? existingService.contactNumber,
+        address: address ?? existingService.address,
+        city: city ?? existingService.city,
+        latitude: latitude ?? existingService.latitude,
+        longitude: longitude ?? existingService.longitude,
+        specialInstructions: specialInstructions ?? existingService.specialInstructions,
+        termsAndConditions: termsAndConditions ?? existingService.termsAndConditions,
+        actualPrice: nextType === 'FREE' ? null : nextActual,
+        discountedPrice: nextType === 'FREE' ? null : nextDiscounted,
+        discountPercentage,
+        parentId: nextType === 'FREE' ? (parentId ?? existingService.parentId) : null,
+        startDate: startDate ?? existingService.startDate?.toISOString(),
+        endDate: endDate ?? existingService.endDate?.toISOString(),
+        media: media ?? existingMedia,
+      }, res);
     }
 
     if (

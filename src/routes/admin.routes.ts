@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import * as adminController from '../controllers/admin.controller';
 import * as serviceController from '../controllers/service.controller';
+import * as serviceApprovalController from '../controllers/service-approval.controller';
 import { authenticate } from '../middlewares/auth.middleware';
 import { superAdminOnly } from '../middlewares/role.middleware';
 
@@ -30,6 +31,8 @@ router.get('/expiry', authenticate, superAdminOnly, adminController.getExpiryTra
 router.post('/expiry/send-reminders', authenticate, superAdminOnly, adminController.sendExpiryReminders);
 
 // Services management
+router.get('/service-approval-requests', authenticate, superAdminOnly, serviceApprovalController.listPendingRequests);
+router.patch('/service-approval-requests/:id', authenticate, superAdminOnly, serviceApprovalController.reviewRequest);
 router.delete('/services/:id', authenticate, superAdminOnly, serviceController.deleteService);
 
 export default router;

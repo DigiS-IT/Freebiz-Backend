@@ -15,6 +15,27 @@ export const listMyRequests = async (req: AuthRequest, res: Response, next: Next
   } catch (error) { next(error); }
 };
 
+export const cancelMyRequest = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const spId = req.user?.serviceProviderId;
+    if (!spId) throw new AppError('Service provider profile not found', 400);
+
+    const { id } = req.params;
+    if (!id) throw new AppError('Request ID is required', 400);
+
+    const request = await prisma.serviceApprovalRequest.findFirst({
+      where: { id, serviceProviderId: spId, status: 'PENDING' },
+    });
+    if (!request) {
+      throw new AppError('Pending request not found or already processed', 404);
+    }
+
+    await prisma.serviceApprovalRequest.delete({ where: { id } });
+
+    res.json({ success: true, message: 'Service request cancelled successfully' });
+  } catch (error) { next(error); }
+};
+
 export const listPendingRequests = async (_req: AuthRequest, res: Response, next: NextFunction) => {
   try {
     const requests = await prisma.serviceApprovalRequest.findMany({

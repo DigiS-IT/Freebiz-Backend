@@ -32,6 +32,7 @@ router.delete('/slots/:id', authenticate, spOrSuperAdmin, spController.deleteSpS
 
 // Services management
 router.get('/service-approval-requests', authenticate, spOnly, serviceApprovalController.listMyRequests);
+router.delete('/service-approval-requests/:id', authenticate, spOnly, serviceApprovalController.cancelMyRequest);
 router.get('/services', authenticate, spOrSuperAdmin, spController.getSpSlots);
 router.post('/services', authenticate, spOrSuperAdmin, serviceController.createService);
 router.put('/services/:id', authenticate, spOrSuperAdmin, serviceController.updateService);

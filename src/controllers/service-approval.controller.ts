@@ -122,6 +122,20 @@ export const reviewRequest = async (req: AuthRequest, res: Response, next: NextF
   } catch (error) { next(error); }
 };
 
+export const cancelMyRequest = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const spId = req.user?.serviceProviderId;
+    if (!spId) throw new AppError('Service provider profile not found', 400);
+    const { id } = req.params;
+    const existing = await prisma.serviceApprovalRequest.findFirst({
+      where: { id, serviceProviderId: spId, status: 'PENDING' },
+    });
+    if (!existing) throw new AppError('Pending service request not found', 404);
+    await prisma.serviceApprovalRequest.delete({ where: { id: existing.id } });
+    res.json({ success: true, message: 'Service request cancelled. Your existing service remains unchanged.' });
+  } catch (error) { next(error); }
+};
+
 export const submitRequest = async (req: AuthRequest, serviceId: string | null, payload: Record<string, unknown>, res: Response) => {
   const spId = req.user?.serviceProviderId;
   if (!spId) throw new AppError('Service provider profile not found', 400);

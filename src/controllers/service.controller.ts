@@ -934,6 +934,47 @@ export const updateService = async (
       const nextType = serviceType || existingService.serviceType;
       const nextActual = actualPrice !== undefined ? actualPrice : existingService.actualPrice;
       const nextDiscounted = discountedPrice !== undefined ? discountedPrice : existingService.discountedPrice;
+      const nextName = typeof serviceName === 'string' ? serviceName.trim() : (existingService.serviceName ?? '');
+      const nextDetail = (serviceDetail ?? existingService.serviceDetail ?? '').trim();
+      const nextContact = (contactNumber ?? existingService.contactNumber ?? '').trim();
+      const nextAddress = (address ?? existingService.address ?? '').trim();
+      const nextCity = (city ?? existingService.city ?? '').trim();
+      const nextLat = Number(latitude ?? existingService.latitude);
+      const nextLng = Number(longitude ?? existingService.longitude);
+      const nextSpecial = (specialInstructions ?? existingService.specialInstructions ?? '').trim();
+      const nextTerms = (termsAndConditions ?? existingService.termsAndConditions ?? '').trim();
+      const normalizeMedia = (items: any[] = []) =>
+        items.map((m, idx) => ({
+          mediaType: m.mediaType === 'VIDEO' ? 'VIDEO' : 'PHOTO',
+          mediaUrl: String(m.mediaUrl || '').trim(),
+          order: Number(m.order ?? idx),
+        }));
+      const nextMediaNormalized = normalizeMedia(Array.isArray(media) ? media : existingMedia);
+      const prevMediaNormalized = normalizeMedia(existingMedia);
+      const nextActualComparable = nextType === 'FREE' ? null : (nextActual != null ? Number(nextActual) : null);
+      const prevActualComparable = existingService.serviceType === 'FREE' ? null : (existingService.actualPrice != null ? Number(existingService.actualPrice) : null);
+      const nextDiscountedComparable = nextType === 'FREE' ? null : (nextDiscounted != null ? Number(nextDiscounted) : null);
+      const prevDiscountedComparable = existingService.serviceType === 'FREE' ? null : (existingService.discountedPrice != null ? Number(existingService.discountedPrice) : null);
+
+      const isUnchanged =
+        nextType === existingService.serviceType &&
+        nextName === (existingService.serviceName ?? '').trim() &&
+        nextDetail === (existingService.serviceDetail ?? '').trim() &&
+        nextContact === (existingService.contactNumber ?? '').trim() &&
+        nextAddress === (existingService.address ?? '').trim() &&
+        nextCity === (existingService.city ?? '').trim() &&
+        nextLat === Number(existingService.latitude) &&
+        nextLng === Number(existingService.longitude) &&
+        nextSpecial === (existingService.specialInstructions ?? '').trim() &&
+        nextTerms === (existingService.termsAndConditions ?? '').trim() &&
+        nextActualComparable === prevActualComparable &&
+        nextDiscountedComparable === prevDiscountedComparable &&
+        JSON.stringify(nextMediaNormalized) === JSON.stringify(prevMediaNormalized);
+
+      if (isUnchanged) {
+        throw new AppError('No changes detected. Please modify at least one field or media item before saving.', 400);
+      }
+
       const discountPercentage = nextType === 'DISCOUNTED' && nextActual && nextDiscounted
         ? Math.round(((Number(nextActual) - Number(nextDiscounted)) / Number(nextActual)) * 100)
         : null;

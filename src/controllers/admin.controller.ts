@@ -834,16 +834,18 @@ export const updateProvider = async (req: Request, res: Response, next: NextFunc
         throw new AppError('New password must be at least 6 characters', 400);
       }
       const hashedPassword = await bcrypt.hash(newPassword.trim(), 12);
-      
-      if (spAdminUser) {
-        await prisma.user.update({
-          where: { id: spAdminUser.id },
-          data: {
-            password: hashedPassword,
-            mustChangePassword: true,
-          },
-        });
+
+      if (!spAdminUser) {
+        throw new AppError('No login account found for this service provider. Password cannot be reset.', 404);
       }
+
+      await prisma.user.update({
+        where: { id: spAdminUser.id },
+        data: {
+          password: hashedPassword,
+          mustChangePassword: true,
+        },
+      });
       passwordUpdated = true;
     }
 

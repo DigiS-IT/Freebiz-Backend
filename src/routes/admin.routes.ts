@@ -4,6 +4,7 @@ import * as serviceController from '../controllers/service.controller';
 import * as serviceApprovalController from '../controllers/service-approval.controller';
 import { authenticate } from '../middlewares/auth.middleware';
 import { superAdminOnly } from '../middlewares/role.middleware';
+import { getRecentLogs, LogLevel } from '../utils/logger';
 
 const router: Router = Router();
 
@@ -34,5 +35,13 @@ router.post('/expiry/send-reminders', authenticate, superAdminOnly, adminControl
 router.get('/service-approval-requests', authenticate, superAdminOnly, serviceApprovalController.listPendingRequests);
 router.patch('/service-approval-requests/:id', authenticate, superAdminOnly, serviceApprovalController.reviewRequest);
 router.delete('/services/:id', authenticate, superAdminOnly, serviceController.deleteService);
+
+// Backend logs (Super Admin only)
+router.get('/logs', authenticate, superAdminOnly, (req, res) => {
+  const limit = req.query.limit ? Number(req.query.limit) : 200;
+  const level = typeof req.query.level === 'string' ? (req.query.level as LogLevel) : undefined;
+  const logs = getRecentLogs({ limit, level });
+  res.json({ success: true, count: logs.length, logs });
+});
 
 export default router;

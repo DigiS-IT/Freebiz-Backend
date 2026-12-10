@@ -1,0 +1,10 @@
+[2026-12-10T17:08:48.792Z] [INFO] ✅ Database connected successfully
+[2026-12-10T17:08:48.844Z] [INFO] ✅ Cron jobs initialized
+[2026-12-10T17:08:48.858Z] [INFO] 🔧 Environment: development
+[2026-12-10T17:08:48.857Z] [INFO] 🚀 FreeBie API Server running with HTTP on http://0.0.0.0:8443
+[2026-12-10T17:08:48.857Z] [INFO] 📡 API available at http://localhost:8443/api/v1
+[2026-12-10T17:10:16.301Z] [INFO] ✅ Database connected successfully
+[2026-12-10T17:10:16.327Z] [INFO] ✅ Cron jobs initialized
+[2026-12-10T17:10:16.341Z] [INFO] 📡 API available at http://localhost:8443/api/v1
+[2026-12-10T17:10:16.340Z] [INFO] 🚀 FreeBie API Server running with HTTP on http://0.0.0.0:8443
+[2026-12-10T17:10:16.341Z] [INFO] 🔧 Environment: development

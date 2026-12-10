@@ -16,7 +16,10 @@ import routes from './routes';
 import { errorHandler, notFoundHandler } from './middlewares/error.middleware';
 import { setupExpiredBookingsJob } from './utils/cron-jobs';
 import { prisma } from './lib/prisma';
+import { initConsoleLogger, morganStream } from './utils/logger';
 import './services/firebase.service'; // Initialize Firebase
+
+initConsoleLogger();
 
 const app: Express = express();
 
@@ -79,9 +82,9 @@ app.use(compression());
 
 // Logging
 if (process.env.NODE_ENV === 'development') {
-  app.use(morgan('dev'));
+  app.use(morgan('dev', { stream: morganStream }));
 } else {
-  app.use(morgan('combined'));
+  app.use(morgan(':method :url :status :res[content-length] - :response-time ms', { stream: morganStream }));
 }
 
 // ============================================

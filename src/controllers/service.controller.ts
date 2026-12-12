@@ -12,7 +12,7 @@ import { AuthRequest } from "../middlewares/auth.middleware";
 import { findNearbyServices } from "../utils/geo";
 import { getSlotCapacityForDate } from "../utils/slot-schedule";
 import { submitRequest } from "./service-approval.controller";
-import { ensureDefaultServiceCategories } from "../constants/service-categories";
+import { buildActivePublicServiceWhere } from "../constants/service-categories";
 
 function extractProviderCategories(serviceProvider: any): string[] {
   const seen = new Set<string>();
@@ -702,8 +702,24 @@ export const getServiceCategories = async (
   next: NextFunction,
 ) => {
   try {
-    let categories = await prisma.serviceCategory.findMany({
-      where: { isActive: true },
+    const requestedServiceType =
+      typeof req.query.serviceType === "string" ? req.query.serviceType : undefined;
+    const activeServiceWhere = buildActivePublicServiceWhere(requestedServiceType);
+    const activeProviderFilter: Prisma.ServiceProviderProfileWhereInput = {
+      isDisabled: false,
+      services: {
+        some: activeServiceWhere,
+      },
+    };
+
+    const categories = await prisma.serviceCategory.findMany({
+      where: {
+        isActive: true,
+        OR: [
+          { providers: { some: activeProviderFilter } },
+          { multiProviders: { some: activeProviderFilter } },
+        ],
+      },
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
       select: {
         id: true,
@@ -711,19 +727,6 @@ export const getServiceCategories = async (
         sortOrder: true,
       },
     });
-
-    if (categories.length === 0) {
-      await ensureDefaultServiceCategories(prisma);
-      categories = await prisma.serviceCategory.findMany({
-        where: { isActive: true },
-        orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
-        select: {
-          id: true,
-          name: true,
-          sortOrder: true,
-        },
-      });
-    }
 
     res.status(200).json({
       success: true,

@@ -3,7 +3,12 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '../lib/prisma';
 import { AppError } from '../utils/helpers';
 import { UserRole, SubscriptionStatus, BookingStatus } from '@prisma/client';
-import { ensureDefaultServiceCategories } from '../constants/service-categories';
+import {
+  buildActivePublicServiceWhere,
+  DEFAULT_SERVICE_CATEGORIES,
+  ensureDefaultServiceCategories,
+  validateServiceCategoryName,
+} from '../constants/service-categories';
 
 // ============================================
 // ADMIN DASHBOARD & DEMOGRAPHICS HELPERS
@@ -446,6 +451,10 @@ export const getDashboard = async (req: Request, res: Response, next: NextFuncti
 // ============================================
 // SERVICE CATEGORIES (SUPER ADMIN ONBOARDING)
 // ============================================
+const DEFAULT_CATEGORY_NAME_SET = new Set(
+  DEFAULT_SERVICE_CATEGORIES.map((item) => item.name.toLowerCase())
+);
+
 export const getServiceCategories = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const existingCount = await prisma.serviceCategory.count();
@@ -453,18 +462,72 @@ export const getServiceCategories = async (req: Request, res: Response, next: Ne
       await ensureDefaultServiceCategories(prisma);
     }
 
-    const categories = await prisma.serviceCategory.findMany({
-      where: { isActive: true },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-      select: {
-        id: true,
-        name: true,
-        sortOrder: true,
-        isActive: true,
-      },
-    });
+    const [categories, providers, activeServices] = await Promise.all([
+      prisma.serviceCategory.findMany({
+        where: { isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+        select: {
+          id: true,
+          name: true,
+          description: true,
+          sortOrder: true,
+          isActive: true,
+          createdAt: true,
+        },
+      }),
+      prisma.serviceProviderProfile.findMany({
+        select: {
+          id: true,
+          serviceCategoryId: true,
+          serviceCategories: { select: { id: true } },
+        },
+      }),
+      prisma.service.findMany({
+        where: buildActivePublicServiceWhere(),
+        select: {
+          id: true,
+          serviceProvider: {
+            select: {
+              serviceCategoryId: true,
+              serviceCategories: { select: { id: true } },
+            },
+          },
+        },
+      }),
+    ]);
 
-    res.status(200).json({ success: true, categories });
+    const providerCounts = new Map<string, number>();
+    for (const provider of providers) {
+      const catIds = new Set<string>();
+      if (provider.serviceCategoryId) catIds.add(provider.serviceCategoryId);
+      for (const c of provider.serviceCategories) catIds.add(c.id);
+      for (const catId of catIds) {
+        providerCounts.set(catId, (providerCounts.get(catId) ?? 0) + 1);
+      }
+    }
+
+    const activeServiceCounts = new Map<string, number>();
+    for (const service of activeServices) {
+      const catIds = new Set<string>();
+      if (service.serviceProvider?.serviceCategoryId) {
+        catIds.add(service.serviceProvider.serviceCategoryId);
+      }
+      for (const c of service.serviceProvider?.serviceCategories ?? []) {
+        catIds.add(c.id);
+      }
+      for (const catId of catIds) {
+        activeServiceCounts.set(catId, (activeServiceCounts.get(catId) ?? 0) + 1);
+      }
+    }
+
+    const enrichedCategories = categories.map((cat) => ({
+      ...cat,
+      isDefault: DEFAULT_CATEGORY_NAME_SET.has(cat.name.toLowerCase()),
+      providerCount: providerCounts.get(cat.id) ?? 0,
+      activeServiceCount: activeServiceCounts.get(cat.id) ?? 0,
+    }));
+
+    res.status(200).json({ success: true, categories: enrichedCategories });
   } catch (error) {
     next(error);
   }
@@ -472,27 +535,29 @@ export const getServiceCategories = async (req: Request, res: Response, next: Ne
 
 export const createServiceCategory = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-    const rawDescription = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
-
-    if (!rawName) {
-      throw new AppError('Service type name is required', 400);
+    const validation = validateServiceCategoryName(req.body?.name);
+    if (!validation.name) {
+      throw new AppError(validation.error || 'Invalid service category name', 400);
     }
-    if (rawName.length > 50) {
-      throw new AppError('Service type name cannot exceed 50 characters', 400);
-    }
+    const rawName = validation.name;
+    const rawDescription = typeof req.body?.description === 'string'
+      ? req.body.description.trim().slice(0, 250)
+      : '';
 
     const existing = await prisma.serviceCategory.findFirst({
       where: { name: { equals: rawName, mode: 'insensitive' } },
-      select: { id: true, name: true, sortOrder: true, isActive: true },
+      select: { id: true, name: true, description: true, sortOrder: true, isActive: true, createdAt: true },
     });
 
     if (existing) {
       if (!existing.isActive) {
         const reactivated = await prisma.serviceCategory.update({
           where: { id: existing.id },
-          data: { isActive: true },
-          select: { id: true, name: true, sortOrder: true, isActive: true },
+          data: {
+            isActive: true,
+            ...(rawDescription ? { description: rawDescription } : {}),
+          },
+          select: { id: true, name: true, description: true, sortOrder: true, isActive: true, createdAt: true },
         });
         res.status(200).json({ success: true, category: reactivated });
         return;
@@ -515,12 +580,56 @@ export const createServiceCategory = async (req: Request, res: Response, next: N
       select: {
         id: true,
         name: true,
+        description: true,
         sortOrder: true,
         isActive: true,
+        createdAt: true,
       },
     });
 
     res.status(201).json({ success: true, category });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteServiceCategory = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!id) {
+      throw new AppError('Service category ID is required', 400);
+    }
+
+    const existing = await prisma.serviceCategory.findUnique({
+      where: { id },
+      select: { id: true, name: true },
+    });
+
+    if (!existing) {
+      throw new AppError('Service category not found', 404);
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.serviceCategory.update({
+        where: { id },
+        data: { multiProviders: { set: [] } },
+      });
+
+      await tx.serviceProviderProfile.updateMany({
+        where: { serviceCategoryId: id },
+        data: { serviceCategoryId: null },
+      });
+
+      await tx.serviceCategory.delete({
+        where: { id },
+      });
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `Category "${existing.name}" deleted successfully`,
+      deletedId: id,
+    });
   } catch (error) {
     next(error);
   }

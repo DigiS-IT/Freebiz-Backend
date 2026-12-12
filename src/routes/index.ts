@@ -10,6 +10,7 @@ import adminRoutes from './admin.routes';
 import uploadRoutes from './upload.routes';
 import locationRoutes from './location.routes';
 import systemRoutes from './system.routes';
+import contactRoutes from './contact.routes';
 
 const router: Router = Router();
 
@@ -27,6 +28,9 @@ router.get('/', (req, res) => {
 
 // Public locations API (common API for states and cities dropdowns)
 router.use('/locations', locationRoutes);
+
+// Public website contact form
+router.use('/contact', contactRoutes);
 
 // Public routes
 router.use('/auth', authRoutes);

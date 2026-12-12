@@ -12,7 +12,9 @@ import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
 import morgan from 'morgan';
+import swaggerUi from 'swagger-ui-express';
 import routes from './routes';
+import { buildOpenApiSpec, createSwaggerUiOptions } from './config/swagger';
 import { errorHandler, notFoundHandler } from './middlewares/error.middleware';
 import { setupExpiredBookingsJob } from './utils/cron-jobs';
 import { prisma } from './lib/prisma';
@@ -44,8 +46,17 @@ const isSslEnabled = process.env.SSL_ENABLED !== undefined
 // MIDDLEWARES
 // ============================================
 
-// Security headers
-app.use(helmet());
+const SWAGGER_PATHS = ['/docs', '/api-docs', `${API_PREFIX}/docs`];
+
+// Security headers (allow inline Swagger UI assets on docs paths only)
+const defaultHelmet = helmet();
+const docsHelmet = helmet({ contentSecurityPolicy: false });
+app.use((req, res, next) => {
+  if (SWAGGER_PATHS.some((docsPath) => req.path.startsWith(docsPath))) {
+    return docsHelmet(req, res, next);
+  }
+  return defaultHelmet(req, res, next);
+});
 
 // CORS configuration
 const corsOptions: cors.CorsOptions = {
@@ -85,6 +96,21 @@ if (process.env.NODE_ENV === 'development') {
   app.use(morgan('dev', { stream: morganStream }));
 } else {
   app.use(morgan(':method :url :status :res[content-length] - :response-time ms', { stream: morganStream }));
+}
+
+// ============================================
+// SWAGGER / OPENAPI DOCUMENTATION
+// ============================================
+
+for (const docsPath of SWAGGER_PATHS) {
+  const jsonPath = `${docsPath}.json`;
+  app.get(jsonPath, (req, res) => {
+    const forwardedProto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0]?.trim();
+    const protocol = forwardedProto || req.protocol;
+    const origin = `${protocol}://${req.get('host')}`;
+    res.json(buildOpenApiSpec(origin, API_PREFIX));
+  });
+  app.use(docsPath, swaggerUi.serve, swaggerUi.setup(null, createSwaggerUiOptions(jsonPath)));
 }
 
 // ============================================

@@ -13,6 +13,18 @@ import { findNearbyServices } from "../utils/geo";
 import { getSlotCapacityForDate } from "../utils/slot-schedule";
 import { submitRequest } from "./service-approval.controller";
 
+function toOptionalFloat(val: unknown): number | undefined {
+  if (val === undefined || val === null || val === "") return undefined;
+  const parsed = parseFloat(String(val));
+  return Number.isNaN(parsed) ? undefined : parsed;
+}
+
+function toNullableFloat(val: unknown): number | null {
+  if (val === undefined || val === null || val === "") return null;
+  const parsed = parseFloat(String(val));
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
 // ============================================
 // GET SERVICES FOR CUSTOMER (With Location)
 // ============================================
@@ -770,16 +782,14 @@ export const createService = async (
           contactNumber,
           address,
           city,
-          latitude: parseFloat(latitude.toString()),
-          longitude: parseFloat(longitude.toString()),
+          latitude: toOptionalFloat(latitude) ?? 0,
+          longitude: toOptionalFloat(longitude) ?? 0,
           specialInstructions: specialInstructions.trim(),
           termsAndConditions: termsAndConditions.trim(),
           actualPrice:
-            serviceType === "FREE" ? null : parseFloat(actualPrice.toString()),
+            serviceType === "FREE" ? null : toNullableFloat(actualPrice),
           discountedPrice:
-            serviceType === "FREE"
-              ? null
-              : parseFloat(discountedPrice.toString()),
+            serviceType === "FREE" ? null : toNullableFloat(discountedPrice),
           discountPercentage,
           parentId: serviceType === "FREE" ? parentId || null : null,
           startDate: startDate ? new Date(startDate) : null,
@@ -813,16 +823,14 @@ export const createService = async (
           contactNumber,
           address,
           city,
-          latitude: parseFloat(latitude.toString()),
-          longitude: parseFloat(longitude.toString()),
+          latitude: toOptionalFloat(latitude) ?? 0,
+          longitude: toOptionalFloat(longitude) ?? 0,
           specialInstructions: specialInstructions.trim(),
           termsAndConditions: termsAndConditions.trim(),
           actualPrice:
-            serviceType === "FREE" ? null : parseFloat(actualPrice.toString()),
+            serviceType === "FREE" ? null : toNullableFloat(actualPrice),
           discountedPrice:
-            serviceType === "FREE"
-              ? null
-              : parseFloat(discountedPrice.toString()),
+            serviceType === "FREE" ? null : toNullableFloat(discountedPrice),
           discountPercentage,
           parentId: serviceType === "FREE" ? parentId || null : null,
           startDate: startDate ? new Date(startDate) : null,
@@ -976,23 +984,60 @@ export const updateService = async (
       }
     }
 
-    let discountPercentage = null;
-    if (serviceType === "DISCOUNTED" && actualPrice && discountedPrice) {
+    const effectiveType = serviceType ?? existingService.serviceType;
+    const parsedLat = toOptionalFloat(latitude);
+    const parsedLng = toOptionalFloat(longitude);
+    const nextActualPrice =
+      effectiveType === "FREE"
+        ? null
+        : actualPrice !== undefined
+          ? toNullableFloat(actualPrice)
+          : undefined;
+    const nextDiscountedPrice =
+      effectiveType === "FREE"
+        ? null
+        : discountedPrice !== undefined
+          ? toNullableFloat(discountedPrice)
+          : undefined;
+
+    const effActual =
+      effectiveType === "FREE"
+        ? null
+        : actualPrice !== undefined
+          ? toNullableFloat(actualPrice)
+          : existingService.actualPrice;
+    const effDiscounted =
+      effectiveType === "FREE"
+        ? null
+        : discountedPrice !== undefined
+          ? toNullableFloat(discountedPrice)
+          : existingService.discountedPrice;
+
+    let discountPercentage: number | null = null;
+    if (
+      effectiveType === "DISCOUNTED" &&
+      effActual !== null &&
+      effActual > 0 &&
+      effDiscounted !== null &&
+      effDiscounted >= 0
+    ) {
       discountPercentage = Math.round(
-        ((actualPrice - discountedPrice) / actualPrice) * 100,
+        ((effActual - effDiscounted) / effActual) * 100,
       );
     }
 
     const service = await prisma.service.update({
       where: { id },
       data: {
-        serviceType,
-        serviceDetail,
-        contactNumber,
-        address,
-        city,
-        latitude: parseFloat(latitude.toString()),
-        longitude: parseFloat(longitude.toString()),
+        ...(serviceType !== undefined ? { serviceType } : {}),
+        ...(serviceDetail !== undefined
+          ? { serviceDetail: String(serviceDetail).trim() }
+          : {}),
+        ...(contactNumber !== undefined ? { contactNumber } : {}),
+        ...(address !== undefined ? { address } : {}),
+        ...(city !== undefined ? { city } : {}),
+        ...(parsedLat !== undefined ? { latitude: parsedLat } : {}),
+        ...(parsedLng !== undefined ? { longitude: parsedLng } : {}),
         specialInstructions:
           specialInstructions !== undefined
             ? specialInstructions.trim()
@@ -1001,35 +1046,43 @@ export const updateService = async (
           termsAndConditions !== undefined
             ? termsAndConditions.trim()
             : undefined,
-        actualPrice:
-          serviceType === "FREE" ? null : parseFloat(actualPrice.toString()),
-        discountedPrice:
-          serviceType === "FREE"
-            ? null
-            : parseFloat(discountedPrice.toString()),
+        ...(nextActualPrice !== undefined
+          ? { actualPrice: nextActualPrice }
+          : {}),
+        ...(nextDiscountedPrice !== undefined
+          ? { discountedPrice: nextDiscountedPrice }
+          : {}),
         discountPercentage,
-        parentId: serviceType === "FREE" ? parentId || null : null,
-        startDate: startDate ? new Date(startDate) : null,
-        endDate: endDate ? new Date(endDate) : null,
+        ...(parentId !== undefined || effectiveType !== "FREE"
+          ? { parentId: effectiveType === "FREE" ? parentId || null : null }
+          : {}),
+        ...(startDate !== undefined
+          ? { startDate: startDate ? new Date(startDate) : null }
+          : {}),
+        ...(endDate !== undefined
+          ? { endDate: endDate ? new Date(endDate) : null }
+          : {}),
       },
     });
 
-    await prisma.serviceMedia.deleteMany({
-      where: { serviceId: service.id },
-    });
-
-    if (media && Array.isArray(media) && media.length > 0) {
-      await prisma.serviceMedia.createMany({
-        data: media.map((item: any, idx: number) => ({
-          serviceId: service.id,
-          mediaType: item.mediaType === "VIDEO" ? "VIDEO" : "PHOTO",
-          mediaUrl: item.mediaUrl,
-          thumbnailUrl: item.thumbnailUrl || null,
-          order: item.order ?? idx,
-        })),
+    if (media !== undefined) {
+      await prisma.serviceMedia.deleteMany({
+        where: { serviceId: service.id },
       });
+
+      if (Array.isArray(media) && media.length > 0) {
+        await prisma.serviceMedia.createMany({
+          data: media.map((item: any, idx: number) => ({
+            serviceId: service.id,
+            mediaType: item.mediaType === "VIDEO" ? "VIDEO" : "PHOTO",
+            mediaUrl: item.mediaUrl,
+            thumbnailUrl: item.thumbnailUrl || null,
+            order: item.order ?? idx,
+          })),
+        });
+      }
     }
-    if (serviceType === "DISCOUNTED") {
+    if (effectiveType === "DISCOUNTED") {
       const targetSpId = service.serviceProviderId;
       const sp = await prisma.serviceProviderProfile.findUnique({
         where: { id: targetSpId },

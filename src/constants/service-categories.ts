@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 
 export interface DefaultServiceCategoryItem {
   name: string;
@@ -94,4 +94,90 @@ export async function ensureDefaultServiceCategories(prisma: PrismaClient): Prom
       },
     });
   }
+}
+
+const BLOCKED_JUNK_CATEGORY_TOKENS = new Set([
+  'test',
+  'testing',
+  'tester',
+  'dummy',
+  'sample',
+  'junk',
+  'asdf',
+  'qwer',
+  'qwerty',
+  'zxcv',
+  'zxcvb',
+  'abc',
+  'abcd',
+  'xyz',
+  'none',
+  'null',
+  'undefined',
+  'na',
+  'n/a',
+]);
+
+/**
+ * Normalizes and validates a service category name before persisting it to the DB.
+ */
+export function validateServiceCategoryName(rawInput: unknown): { name?: string; error?: string } {
+  const normalized = typeof rawInput === 'string'
+    ? rawInput.trim().replace(/\s+/g, ' ')
+    : '';
+
+  if (!normalized) {
+    return { error: 'Service category name is required' };
+  }
+  if (normalized.length < 2 || normalized.length > 40) {
+    return { error: 'Service category name must be between 2 and 40 characters' };
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9\s&/\-]{1,39}$/.test(normalized)) {
+    return {
+      error: 'Category name may only contain letters, numbers, spaces, &, /, or -',
+    };
+  }
+  const letterCount = (normalized.match(/[A-Za-z]/g) || []).length;
+  if (letterCount < 2) {
+    return { error: 'Category name must contain at least 2 letters' };
+  }
+  if (/(.)\1{3,}/i.test(normalized)) {
+    return { error: 'Category name contains invalid repeated characters' };
+  }
+  if (BLOCKED_JUNK_CATEGORY_TOKENS.has(normalized.toLowerCase())) {
+    return { error: 'Please enter a valid business category name' };
+  }
+
+  return { name: normalized };
+}
+
+/**
+ * Builds the Prisma filter for currently active, non-deleted, non-expired public in-person services.
+ */
+export function buildActivePublicServiceWhere(serviceType?: string): Prisma.ServiceWhereInput {
+  const todayStr = new Date().toISOString().split('T')[0];
+  const todayDate = new Date(todayStr);
+
+  const requestedType = String(serviceType ?? '').trim().toUpperCase();
+  const normalizedType =
+    requestedType === 'DEAL' || requestedType === 'DISCOUNT'
+      ? 'DISCOUNTED'
+      : requestedType;
+
+  const where: Prisma.ServiceWhereInput = {
+    isActive: true,
+    isDeleted: false,
+    serviceMode: 'IN_PERSON',
+    OR: [{ endDate: null }, { endDate: { gte: todayDate } }],
+    AND: [{ OR: [{ startDate: null }, { startDate: { lte: todayDate } }] }],
+    serviceProvider: {
+      isDisabled: false,
+    },
+  };
+
+  if (normalizedType === 'FREE' || normalizedType === 'DISCOUNTED') {
+    where.serviceType = normalizedType;
+  }
+
+  return where;
 }

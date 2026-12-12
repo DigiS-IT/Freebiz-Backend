@@ -1106,6 +1106,15 @@ export function buildOpenApiSpec(
           responses: authResponses,
         },
       },
+      [p('/admin/service-categories/{id}')]: {
+        delete: {
+          tags: ['Admin'],
+          summary: 'Delete a service category (Role: SUPER_ADMIN)',
+          security: authLock,
+          parameters: [pathParam('id', 'Service category ID')],
+          responses: authResponses,
+        },
+      },
       [p('/admin/providers')]: {
         get: {
           tags: ['Admin'],

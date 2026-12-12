@@ -93,7 +93,15 @@ export const verifyOtp = async (req: Request, res: Response, next: NextFunction)
     // Check if OTP is a Firebase ID Token (starts with JWT header 'eyJ')
     if (otp && otp.startsWith('eyJ')) {
       // Verify Firebase ID Token
-      const decodedToken = await getFirebaseAuth().verifyIdToken(otp);
+      let decodedToken;
+      try {
+        decodedToken = await getFirebaseAuth().verifyIdToken(otp);
+      } catch (firebaseError: any) {
+        throw new AppError(
+          firebaseError?.message || 'Invalid or expired Firebase verification token. Please request a new OTP.',
+          401
+        );
+      }
       const rawPhone = decodedToken.phone_number || '';
       
       if (!rawPhone) {
@@ -161,39 +169,48 @@ export const verifyOtp = async (req: Request, res: Response, next: NextFunction)
         },
         include: { customerProfile: true, serviceProvider: true },
       });
-    } else if (name && name.trim()) {
-      user = await prisma.user.update({
-        where: { id: user.id },
-        data: { name: name.trim() },
-        include: { customerProfile: true, serviceProvider: true },
-      });
+    } else {
+      if (!user.isActive || user.isDeleted) {
+        throw new AppError('Your account has been disabled. Please contact support.', 403);
+      }
+      if (user.role !== 'CUSTOMER') {
+        throw new AppError(
+          'This phone number is already registered as a Service Provider or Admin. Please use Service Provider login or another mobile number for Customer login.',
+          400
+        );
+      }
+      if (name && name.trim()) {
+        user = await prisma.user.update({
+          where: { id: user.id },
+          data: { name: name.trim() },
+          include: { customerProfile: true, serviceProvider: true },
+        });
+      }
     }
 
     // Create or update customer profile if customer
     let customerProfile = user.customerProfile;
     
-    if (user.role === 'CUSTOMER') {
-      const cleanName = name ? name.trim() : (user.name || 'User');
-      if (!customerProfile) {
-        customerProfile = await prisma.customerProfile.create({
-          data: {
-            userId: user.id,
-            name: cleanName,
-            age: age ? parseInt(age) : null,
-            gender: gender || null,
-            isProfileComplete: Boolean(cleanName && cleanName !== 'User'),
-          },
-        });
-      } else if (name || age || gender) {
-        customerProfile = await prisma.customerProfile.update({
-          where: { id: customerProfile.id },
-          data: {
-            ...(name && { name: name.trim(), isProfileComplete: true }),
-            ...(age && { age: parseInt(age) }),
-            ...(gender && { gender }),
-          },
-        });
-      }
+    const cleanName = name ? name.trim() : (user.name || 'User');
+    if (!customerProfile) {
+      customerProfile = await prisma.customerProfile.create({
+        data: {
+          userId: user.id,
+          name: cleanName,
+          age: age ? parseInt(age) : null,
+          gender: gender || null,
+          isProfileComplete: Boolean(cleanName && cleanName !== 'User'),
+        },
+      });
+    } else if (name || age || gender) {
+      customerProfile = await prisma.customerProfile.update({
+        where: { id: customerProfile.id },
+        data: {
+          ...(name && { name: name.trim(), isProfileComplete: true }),
+          ...(age && { age: parseInt(age) }),
+          ...(gender && { gender }),
+        },
+      });
     }
 
     // Generate JWT tokens
@@ -211,6 +228,7 @@ export const verifyOtp = async (req: Request, res: Response, next: NextFunction)
       data: {
         user: {
           id: user.id,
+          name: user.name || customerProfile?.name || null,
           phone: user.phone,
           role: user.role,
           profile: customerProfile,

@@ -24,6 +24,10 @@ router.get(
   serviceController.getServices,
 );
 router.get(
+  "/categories",
+  serviceController.getServiceCategories,
+);
+router.get(
   "/home/categories",
   validateRequest(getServicesSchema),
   serviceController.getHomeCategories,

@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const getServicesSchema = z.object({
   serviceType: z.enum(["FREE", "DISCOUNTED"]).optional(),
+  category: z.string().optional(),
   city: z.string().optional(),
   latitude: z.string().optional(),
   longitude: z.string().optional(),

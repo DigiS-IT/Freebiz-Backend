@@ -12,6 +12,35 @@ import { AuthRequest } from "../middlewares/auth.middleware";
 import { findNearbyServices } from "../utils/geo";
 import { getSlotCapacityForDate } from "../utils/slot-schedule";
 import { submitRequest } from "./service-approval.controller";
+import { ensureDefaultServiceCategories } from "../constants/service-categories";
+
+function extractProviderCategories(serviceProvider: any): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+
+  if (Array.isArray(serviceProvider?.serviceCategories)) {
+    const sorted = [...serviceProvider.serviceCategories].sort(
+      (a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0),
+    );
+    for (const cat of sorted) {
+      const name = typeof cat?.name === "string" ? cat.name.trim() : "";
+      if (name && !seen.has(name.toLowerCase())) {
+        seen.add(name.toLowerCase());
+        names.push(name);
+      }
+    }
+  }
+
+  const primaryName =
+    typeof serviceProvider?.serviceCategory?.name === "string"
+      ? serviceProvider.serviceCategory.name.trim()
+      : "";
+  if (primaryName && !seen.has(primaryName.toLowerCase())) {
+    names.push(primaryName);
+  }
+
+  return names;
+}
 
 function toOptionalFloat(val: unknown): number | undefined {
   if (val === undefined || val === null || val === "") return undefined;
@@ -37,6 +66,7 @@ export const getServices = async (
   try {
     const {
       serviceType,
+      category,
       minDiscount,
       maxDiscount,
       maxDistance,
@@ -126,6 +156,31 @@ export const getServices = async (
       }
     }
 
+    // Filter by service category (matches multi-category relation or primary category)
+    if (category && String(category).trim() && String(category).trim().toUpperCase() !== "ALL") {
+      const categoryTerm = String(category).trim();
+      andFilters.push({
+        serviceProvider: {
+          OR: [
+            {
+              serviceCategories: {
+                some: {
+                  isActive: true,
+                  name: { equals: categoryTerm, mode: "insensitive" },
+                },
+              },
+            },
+            {
+              serviceCategory: {
+                isActive: true,
+                name: { equals: categoryTerm, mode: "insensitive" },
+              },
+            },
+          ],
+        },
+      });
+    }
+
     // Search by SP name or location
     if (search && String(search).trim()) {
       const searchTerm = String(search).trim();
@@ -210,7 +265,18 @@ export const getServices = async (
       where,
       include: {
         serviceProvider: {
-          select: { businessName: true, isDisabled: true },
+          select: {
+            businessName: true,
+            isDisabled: true,
+            serviceCategory: {
+              select: { id: true, name: true, sortOrder: true },
+            },
+            serviceCategories: {
+              where: { isActive: true },
+              orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+              select: { id: true, name: true, sortOrder: true },
+            },
+          },
         },
         media: {
           orderBy: { order: "asc" },
@@ -297,6 +363,8 @@ export const getServices = async (
         return {
           id: s.id,
           businessName: s.serviceProvider.businessName,
+          serviceCategories: extractProviderCategories(s.serviceProvider),
+          serviceCategory: extractProviderCategories(s.serviceProvider)[0] || null,
           serviceType: s.serviceType,
           serviceDetail: s.serviceDetail,
           contactNumber: s.contactNumber,
@@ -439,7 +507,19 @@ export const getServiceById = async (
       where: { id },
       include: {
         serviceProvider: {
-          select: { id: true, businessName: true, isDisabled: true },
+          select: {
+            id: true,
+            businessName: true,
+            isDisabled: true,
+            serviceCategory: {
+              select: { id: true, name: true, sortOrder: true },
+            },
+            serviceCategories: {
+              where: { isActive: true },
+              orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+              select: { id: true, name: true, sortOrder: true },
+            },
+          },
         },
         media: {
           orderBy: { order: "asc" },
@@ -558,6 +638,8 @@ export const getServiceById = async (
       data: {
         id: service.id,
         businessName: service.serviceProvider.businessName,
+        serviceCategories: extractProviderCategories(service.serviceProvider),
+        serviceCategory: extractProviderCategories(service.serviceProvider)[0] || null,
         serviceType: service.serviceType,
         serviceDetail: service.serviceDetail,
         contactNumber: service.contactNumber,
@@ -603,6 +685,50 @@ export const getServiceById = async (
                 .filter(Boolean),
             }))
           : [],
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================
+// GET PUBLIC SERVICE CATEGORIES
+// ============================================
+
+export const getServiceCategories = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    let categories = await prisma.serviceCategory.findMany({
+      where: { isActive: true },
+      orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+      select: {
+        id: true,
+        name: true,
+        sortOrder: true,
+      },
+    });
+
+    if (categories.length === 0) {
+      await ensureDefaultServiceCategories(prisma);
+      categories = await prisma.serviceCategory.findMany({
+        where: { isActive: true },
+        orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+        select: {
+          id: true,
+          name: true,
+          sortOrder: true,
+        },
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      data: {
+        categories,
       },
     });
   } catch (error) {

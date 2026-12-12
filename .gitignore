@@ -7,4 +7,10 @@ uploads/
 !uploads/.gitkeep
 logs/
 *.log
+*.log.*
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+pm2*.log*
 src/config/*.json

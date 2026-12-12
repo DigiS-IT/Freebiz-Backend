@@ -1,11 +1,15 @@
 /// <reference types="node" />
 import { PrismaClient, UserRole } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import { ensureDefaultServiceCategories } from '../src/constants/service-categories';
 
 const prisma = new PrismaClient();
 
 async function main() {
   console.log('🌱 Seeding database...');
+
+  await ensureDefaultServiceCategories(prisma);
+  console.log('✅ Default service categories seeded');
 
   // Create / Update Super Admin (jayasimmacse)
   const superAdminPassword = await bcrypt.hash('Admin@123', 12);

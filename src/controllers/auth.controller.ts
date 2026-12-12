@@ -317,12 +317,14 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
     const nonCustomerCandidates = candidates.filter((c) => c.role !== 'CUSTOMER');
     let pool = nonCustomerCandidates.length > 0 ? nonCustomerCandidates : candidates;
 
-    // For web logins, prefer non-MOBILE_SP accounts when available
+    // For web logins, try non-MOBILE_SP accounts first when multiple accounts share an identifier,
+    // while still keeping MOBILE_SP accounts eligible to sign in with read-only staff access.
     if (source === 'web') {
-      const webEligible = pool.filter((c) => c.role !== 'MOBILE_SP');
-      if (webEligible.length > 0) {
-        pool = webEligible;
-      }
+      pool = [...pool].sort((a, b) => {
+        const aIsStaff = a.role === 'MOBILE_SP' ? 1 : 0;
+        const bIsStaff = b.role === 'MOBILE_SP' ? 1 : 0;
+        return aIsStaff - bIsStaff;
+      });
     }
 
     const cleanPassword = password.toString();
@@ -346,11 +348,6 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
 
     if (user.role === 'CUSTOMER') {
       throw new AppError('Please use OTP login for customer accounts', 400);
-    }
-
-    // Block MOBILE_SP (staff) from logging in via the web portal
-    if (source === 'web' && user.role === 'MOBILE_SP') {
-      throw new AppError('Staff Service Provider accounts can only log in via the FreeBie mobile app.', 403);
     }
 
     if (!user.isActive) {
@@ -826,6 +823,9 @@ export const magicVerify = async (req: Request, res: Response, next: NextFunctio
       data: {
         user: {
           id: user.id,
+          name: user.name || (user.role === 'SUPER_ADMIN'
+            ? user.superAdminProfile?.name
+            : user.serviceProvider?.businessName) || '',
           phone: user.phone,
           role: user.role,
           mustChangePassword: user.mustChangePassword,

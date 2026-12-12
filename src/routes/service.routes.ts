@@ -2,7 +2,7 @@ import { Router } from "express";
 import * as serviceController from "../controllers/service.controller";
 import { validateRequest } from "../middlewares/validate.middleware";
 import { authenticate } from "../middlewares/auth.middleware";
-import { spOnly, spOrSuperAdmin } from "../middlewares/role.middleware";
+import { spOnly, spSuperAdminOrSuperAdmin } from "../middlewares/role.middleware";
 import {
   getServicesSchema,
   createServiceSchema,
@@ -33,7 +33,7 @@ router.get("/:id", serviceController.getServiceById);
 router.post(
   "/",
   authenticate,
-  spOrSuperAdmin,
+  spSuperAdminOrSuperAdmin,
   validateRequest(createServiceSchema),
   serviceController.createService,
 );
@@ -41,7 +41,7 @@ router.post(
 router.put(
   "/:id",
   authenticate,
-  spOrSuperAdmin,
+  spSuperAdminOrSuperAdmin,
   validateRequest(updateServiceSchema),
   serviceController.updateService,
 );
@@ -49,7 +49,7 @@ router.put(
 router.delete(
   "/:id",
   authenticate,
-  spOrSuperAdmin,
+  spSuperAdminOrSuperAdmin,
   serviceController.deleteService,
 );
 

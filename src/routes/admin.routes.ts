@@ -14,6 +14,7 @@ router.get('/demographics', authenticate, superAdminOnly, adminController.getDem
 
 // Providers management
 router.get('/service-categories', authenticate, superAdminOnly, adminController.getServiceCategories);
+router.post('/service-categories', authenticate, superAdminOnly, adminController.createServiceCategory);
 router.get('/providers', authenticate, superAdminOnly, adminController.getProviders);
 router.post('/providers', authenticate, superAdminOnly, adminController.createProvider);
 router.put('/providers', authenticate, superAdminOnly, adminController.updateProvider);

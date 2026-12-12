@@ -176,13 +176,14 @@ model SuperAdminProfile {
 model ServiceCategory {
   id          String   @id @default(uuid())
   name        String   @unique
-  description String   @db.Text
+  description String?  @db.Text
   sortOrder   Int      @default(0)
   isActive    Boolean  @default(true)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  providers ServiceProviderProfile[]
+  providers      ServiceProviderProfile[]
+  multiProviders ServiceProviderProfile[] @relation("ProviderServiceCategories")
 
   @@index([isActive, sortOrder])
 }
@@ -209,10 +210,11 @@ model ServiceProviderProfile {
   updatedAt         DateTime  @updatedAt
 
   // Relations
-  serviceCategory ServiceCategory? @relation(fields: [serviceCategoryId], references: [id], onDelete: SetNull)
-  users           User[]
-  services        Service[]
-  subscriptions   Subscription[]
+  serviceCategory   ServiceCategory?  @relation(fields: [serviceCategoryId], references: [id], onDelete: SetNull)
+  serviceCategories ServiceCategory[] @relation("ProviderServiceCategories")
+  users             User[]
+  services          Service[]
+  subscriptions     Subscription[]
 
   @@index([isDisabled])
   @@index([businessName])

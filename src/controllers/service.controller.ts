@@ -407,8 +407,10 @@ export const getServices = async (
             ? s.subServices.map((sub: any) => ({
                 id: sub.id,
                 serviceType: sub.serviceType,
+                serviceName: sub.serviceName || null,
                 serviceDetail: sub.serviceDetail,
                 contactNumber: sub.contactNumber,
+                secondaryContact: sub.secondaryContact || null,
                 address: sub.address,
                 city: sub.city,
                 latitude: sub.latitude,
@@ -674,8 +676,10 @@ export const getServiceById = async (
           ? (service as any).subServices.map((sub: any) => ({
               id: sub.id,
               serviceType: sub.serviceType,
+              serviceName: sub.serviceName || null,
               serviceDetail: sub.serviceDetail,
               contactNumber: sub.contactNumber,
+              secondaryContact: sub.secondaryContact || null,
               address: sub.address,
               city: sub.city,
               latitude: sub.latitude,

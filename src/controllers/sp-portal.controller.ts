@@ -239,7 +239,18 @@ export const getSpBookings = async (req: AuthRequest, res: Response, next: NextF
       },
       orderBy: { createdAt: 'desc' }
     });
-    res.status(200).json({ success: true, data: bookings });
+    const formattedBookings = bookings.map((b) => ({
+      ...b,
+      service: b.service
+        ? {
+            ...b.service,
+            name: resolveServiceDisplayName(b.service),
+            serviceName: resolveServiceDisplayName(b.service),
+            explicitServiceName: b.service.serviceName?.trim() || null,
+          }
+        : null,
+    }));
+    res.status(200).json({ success: true, data: formattedBookings });
   } catch (error) {
     next(error);
   }
@@ -477,7 +488,11 @@ export const getSpProfile = async (req: AuthRequest, res: Response, next: NextFu
         totalBookings,
         avgRating,
         totalReviews,
-        services: provider.services,
+        services: provider.services.map((s) => ({
+          ...s,
+          name: resolveServiceDisplayName(s),
+          serviceName: s.serviceName?.trim() || null,
+        })),
         subscription: provider.subscriptions[0] || null,
         subscriptionInfo,
       }

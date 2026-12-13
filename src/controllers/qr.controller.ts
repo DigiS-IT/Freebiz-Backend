@@ -171,6 +171,7 @@ export const scanQRCode = async (req: AuthRequest, res: Response, next: NextFunc
         customerName: booking.customer.name,
         serviceName: resolveServiceDisplayName(booking.service),
         bookingDate: storedBookingDate,
+        registrationCount: booking.registrationCount || 1,
         serviceType: booking.service.serviceType,
         businessName: booking.service.serviceProvider.businessName,
       },

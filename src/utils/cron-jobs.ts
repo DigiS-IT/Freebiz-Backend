@@ -1,5 +1,5 @@
 import { prisma } from '../lib/prisma';
-import { appDateKey } from './helpers';
+import { appDateKey, appTodayUtcDate } from './helpers';
 
 /**
  * Cron job to mark bookings as EXPIRED when the booking date passes
@@ -49,8 +49,7 @@ export const setupSubscriptionJob = () => {
   
   const updateSubscriptions = async () => {
     try {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      const today = appTodayUtcDate();
 
       // Expire subscriptions that have ended
       await prisma.subscription.updateMany({

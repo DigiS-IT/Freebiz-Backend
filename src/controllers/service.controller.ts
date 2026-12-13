@@ -263,6 +263,7 @@ export const getServices = async (
     );
 
     // Get services with slot info
+    const todayStartUtc = new Date(`${new Date().toISOString().split("T")[0]}T00:00:00.000Z`);
     const services = await prisma.service.findMany({
       where,
       include: {
@@ -301,13 +302,15 @@ export const getServices = async (
         slots: {
           where: {
             isActive: true,
+            isDeleted: false,
             startDate: { lte: new Date() },
-            endDate: { gte: new Date() },
+            endDate: { gte: todayStartUtc },
           },
           select: {
             startDate: true,
             endDate: true,
             dailyCount: true,
+            perPersonMaxRegistration: true,
             _count: {
               select: {
                 bookings: {
@@ -397,6 +400,8 @@ export const getServices = async (
           // Availability (default to available so newly created services are immediately visible)
           hasActiveSlot: true,
           availableToday: s.slots.length > 0 ? availableToday : 50,
+          perPersonMaxRegistration:
+            (s.slots[0] as any)?.perPersonMaxRegistration ?? 1,
           slotDates: s.slots.map((slot: any) => ({
             startDate: slot.startDate,
             endDate: slot.endDate,
@@ -508,6 +513,7 @@ export const getServiceById = async (
 ) => {
   try {
     const { id } = req.params;
+    const todayStartUtc = new Date(`${new Date().toISOString().split("T")[0]}T00:00:00.000Z`);
 
     const service = await prisma.service.findUnique({
       where: { id },
@@ -534,7 +540,7 @@ export const getServiceById = async (
           where: {
             isActive: true,
             isDeleted: false,
-            endDate: { gte: new Date() },
+            endDate: { gte: todayStartUtc },
           },
           orderBy: { startDate: "asc" },
         },

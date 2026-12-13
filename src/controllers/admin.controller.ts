@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import { prisma } from '../lib/prisma';
-import { AppError } from '../utils/helpers';
+import { AppError, resolveServiceDisplayName } from '../utils/helpers';
 import { UserRole, SubscriptionStatus, BookingStatus } from '@prisma/client';
 import {
   buildActivePublicServiceWhere,
@@ -337,9 +337,10 @@ export const getDashboard = async (req: Request, res: Response, next: NextFuncti
 
           return {
             id: s.id,
-            name: s.serviceDetail.split(' - ')[0] || (s.serviceType === 'FREE' ? 'Free Service Pass' : 'Discounted Service Session'),
+            name: resolveServiceDisplayName(s),
+            serviceName: s.serviceName || null,
             spName: s.serviceProvider.businessName,
-            description: s.specialInstructions || s.serviceDetail || 'Service offered by provider',
+            description: s.serviceDetail || s.specialInstructions || 'Service offered by provider',
             type: s.serviceType,
             bookingsCount: s.bookings.length,
             trend,
@@ -381,7 +382,7 @@ export const getDashboard = async (req: Request, res: Response, next: NextFuncti
       orderBy: { createdAt: 'desc' },
       include: {
         customer: { select: { name: true } },
-        service: { select: { serviceDetail: true, serviceProvider: { select: { businessName: true } } } },
+        service: { select: { serviceName: true, serviceType: true, serviceDetail: true, serviceProvider: { select: { businessName: true } } } },
       },
     });
 
@@ -399,7 +400,7 @@ export const getDashboard = async (req: Request, res: Response, next: NextFuncti
         title: b.status === 'USED' 
           ? `Booking Confirmed & Claimed by ${b.service.serviceProvider.businessName}`
           : `New Booking Created by ${b.customer.name}`,
-        subtitle: `${b.service.serviceDetail} • Code: ${b.bookingCode}`,
+        subtitle: `${resolveServiceDisplayName(b.service)} • Code: ${b.bookingCode}`,
         time: b.createdAt.toISOString(),
         icon: b.status === 'USED' ? 'CheckCircle' : 'Ticket',
         badgeColor: b.status === 'USED' ? 'emerald' : 'sky',
@@ -408,7 +409,7 @@ export const getDashboard = async (req: Request, res: Response, next: NextFuncti
         id: `act-s-${s.id}`,
         type: 'CREATED_SERVICE',
         title: `New Service Listed by ${s.serviceProvider.businessName}`,
-        subtitle: `${s.serviceDetail} (${s.serviceType})`,
+        subtitle: `${resolveServiceDisplayName(s)} (${s.serviceType})`,
         time: s.createdAt.toISOString(),
         icon: 'PlusCircle',
         badgeColor: 'amber',
@@ -742,7 +743,9 @@ export const getProviders = async (req: Request, res: Response, next: NextFuncti
         serviceCategories: resolvedCategories,
         services: p.services.map((s) => ({
           id: s.id,
-          name: s.serviceDetail || (s.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service'),
+          name: resolveServiceDisplayName(s),
+          serviceName: s.serviceName || null,
+          serviceDetail: s.serviceDetail,
           type: s.serviceType.toLowerCase(),
           discountPercentage: s.discountPercentage,
         })),
@@ -1267,7 +1270,7 @@ export const getCustomers = async (req: Request, res: Response, next: NextFuncti
       registeredOn: c.createdAt.toISOString(),
       bookings: c.bookings.map((b) => ({
         bookingId: b.bookingCode,
-        serviceName: b.service?.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service',
+        serviceName: b.service ? resolveServiceDisplayName(b.service) : 'Service',
         serviceType: b.service?.serviceType.toLowerCase() || 'free',
         date: b.bookingDate.toISOString().split('T')[0],
         status: b.status.toLowerCase(),
@@ -1381,7 +1384,7 @@ export const getBookingReport = async (req: Request, res: Response, next: NextFu
           customerName: booking.customer?.name || 'Customer',
           customerPhone: booking.customer?.user?.phone || 'No phone',
           customerEmail: booking.customer?.user?.email || null,
-          serviceName: booking.service?.serviceDetail || 'Service',
+          serviceName: booking.service ? resolveServiceDisplayName(booking.service) : 'Service',
           serviceType: (booking.service?.serviceType || 'FREE').toLowerCase(),
           providerId: booking.service?.serviceProvider?.id || '',
           providerName: booking.service?.serviceProvider?.businessName || 'Service Provider',
@@ -1517,6 +1520,7 @@ export const getExpiryTracking = async (req: Request, res: Response, next: NextF
           where: { isDeleted: false },
           select: {
             id: true,
+            serviceName: true,
             serviceDetail: true,
             serviceType: true,
             serviceMode: true,
@@ -1564,6 +1568,8 @@ export const getExpiryTracking = async (req: Request, res: Response, next: NextF
         servicesCount: p.services.length,
         services: p.services.map((s) => ({
           id: s.id,
+          name: resolveServiceDisplayName(s),
+          serviceName: s.serviceName || null,
           detail: s.serviceDetail,
           type: s.serviceType,
           mode: s.serviceMode,

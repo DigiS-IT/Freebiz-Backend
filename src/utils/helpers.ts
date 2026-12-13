@@ -112,3 +112,27 @@ export const getDiscountTier = (discountPercentage: number): string => {
   if (discountPercentage >= 50) return '50-70%';
   return '<50%';
 };
+
+export const normalizeServiceName = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().slice(0, 50);
+  return trimmed || null;
+};
+
+export const normalizeSecondaryContact = (value: unknown): string | null => {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return null;
+  return digits.length >= 10 ? `+91${digits.slice(-10)}` : trimmed;
+};
+
+export const resolveServiceDisplayName = (service: {
+  serviceName?: string | null;
+  serviceType?: string | null;
+}): string => {
+  const explicit = service.serviceName?.trim();
+  if (explicit) return explicit;
+  return service.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service';
+};

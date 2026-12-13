@@ -225,8 +225,10 @@ model Service {
   id                  String      @id @default(uuid())
   serviceProviderId   String
   serviceType         ServiceType // FREE or DISCOUNTED
+  serviceName         String?     @db.VarChar(50)
   serviceDetail       String      @db.Text
   contactNumber       String
+  secondaryContact    String?
   address             String      @db.Text
   city                String
   latitude            Float

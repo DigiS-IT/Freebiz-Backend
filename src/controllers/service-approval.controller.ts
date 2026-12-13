@@ -2,7 +2,11 @@ import { NextFunction, Response } from 'express';
 import { Prisma, ServiceApprovalStatus, ServiceType } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { AuthRequest } from '../middlewares/auth.middleware';
-import { AppError } from '../utils/helpers';
+import {
+  AppError,
+  normalizeSecondaryContact,
+  normalizeServiceName,
+} from '../utils/helpers';
 
 export const listMyRequests = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
@@ -77,8 +81,9 @@ export const reviewRequest = async (req: AuthRequest, res: Response, next: NextF
       }
       const { media, ...fields } = payload;
       let serviceId = request.serviceId;
-      const serviceData: Prisma.ServiceUncheckedCreateInput = {
-        serviceProviderId: request.serviceProviderId,
+      const hasServiceName = Object.prototype.hasOwnProperty.call(fields, 'serviceName');
+      const hasSecondaryContact = Object.prototype.hasOwnProperty.call(fields, 'secondaryContact');
+      const commonServiceFields = {
         serviceType: fields.serviceType as ServiceType,
         serviceDetail: fields.serviceDetail,
         contactNumber: fields.contactNumber,
@@ -98,9 +103,20 @@ export const reviewRequest = async (req: AuthRequest, res: Response, next: NextF
         isDeleted: false,
       };
       if (serviceId) {
-        await tx.service.update({ where: { id: serviceId }, data: serviceData });
+        const updateData: Prisma.ServiceUncheckedUpdateInput = {
+          ...commonServiceFields,
+          ...(hasServiceName ? { serviceName: normalizeServiceName(fields.serviceName) } : {}),
+          ...(hasSecondaryContact ? { secondaryContact: normalizeSecondaryContact(fields.secondaryContact) } : {}),
+        };
+        await tx.service.update({ where: { id: serviceId }, data: updateData });
       } else {
-        const created = await tx.service.create({ data: serviceData });
+        const createData: Prisma.ServiceUncheckedCreateInput = {
+          serviceProviderId: request.serviceProviderId,
+          ...commonServiceFields,
+          serviceName: normalizeServiceName(fields.serviceName),
+          secondaryContact: normalizeSecondaryContact(fields.secondaryContact),
+        };
+        const created = await tx.service.create({ data: createData });
         serviceId = created.id;
       }
       if (Array.isArray(media)) {

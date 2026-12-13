@@ -6,6 +6,8 @@ import {
   calculateDistance,
   formatDistance,
   getDiscountTier,
+  normalizeSecondaryContact,
+  normalizeServiceName,
   paginate,
 } from "../utils/helpers";
 import { AuthRequest } from "../middlewares/auth.middleware";
@@ -366,8 +368,10 @@ export const getServices = async (
           serviceCategories: extractProviderCategories(s.serviceProvider),
           serviceCategory: extractProviderCategories(s.serviceProvider)[0] || null,
           serviceType: s.serviceType,
+          serviceName: s.serviceName || null,
           serviceDetail: s.serviceDetail,
           contactNumber: s.contactNumber,
+          secondaryContact: s.secondaryContact || null,
           address: s.address,
           city: s.city,
           latitude: s.latitude,
@@ -641,8 +645,10 @@ export const getServiceById = async (
         serviceCategories: extractProviderCategories(service.serviceProvider),
         serviceCategory: extractProviderCategories(service.serviceProvider)[0] || null,
         serviceType: service.serviceType,
+        serviceName: service.serviceName || null,
         serviceDetail: service.serviceDetail,
         contactNumber: service.contactNumber,
+        secondaryContact: service.secondaryContact || null,
         address: service.address,
         city: service.city,
         latitude: service.latitude,
@@ -843,6 +849,7 @@ export const createService = async (
       serviceName,
       serviceDetail,
       contactNumber,
+      secondaryContact,
       address,
       city,
       latitude,
@@ -856,6 +863,9 @@ export const createService = async (
       endDate,
       media,
     } = req.body;
+
+    const normalizedServiceName = normalizeServiceName(serviceName);
+    const normalizedSecondaryContact = normalizeSecondaryContact(secondaryContact);
 
     if (!specialInstructions || !specialInstructions.trim()) {
       throw new AppError("Special instructions are mandatory", 400);
@@ -877,11 +887,24 @@ export const createService = async (
         ? Math.round(((actualPrice - discountedPrice) / actualPrice) * 100)
         : null;
       return submitRequest(req, null, {
-        serviceType, serviceName: typeof serviceName === 'string' ? serviceName.trim() : '', serviceDetail, contactNumber, address, city,
-        latitude: Number(latitude), longitude: Number(longitude), specialInstructions,
-        termsAndConditions, actualPrice: serviceType === "FREE" ? null : actualPrice,
+        serviceType,
+        serviceName: normalizedServiceName,
+        serviceDetail,
+        contactNumber,
+        secondaryContact: normalizedSecondaryContact,
+        address,
+        city,
+        latitude: Number(latitude),
+        longitude: Number(longitude),
+        specialInstructions,
+        termsAndConditions,
+        actualPrice: serviceType === "FREE" ? null : actualPrice,
         discountedPrice: serviceType === "FREE" ? null : discountedPrice,
-        discountPercentage, parentId, startDate, endDate, media,
+        discountPercentage,
+        parentId,
+        startDate,
+        endDate,
+        media,
       }, res);
     }
 
@@ -907,8 +930,10 @@ export const createService = async (
       service = await prisma.service.update({
         where: { id: existingDeletedService.id },
         data: {
+          serviceName: normalizedServiceName,
           serviceDetail: serviceDetail.trim(),
           contactNumber,
+          secondaryContact: normalizedSecondaryContact,
           address,
           city,
           latitude: toOptionalFloat(latitude) ?? 0,
@@ -948,8 +973,10 @@ export const createService = async (
         data: {
           serviceProviderId: spId,
           serviceType,
+          serviceName: normalizedServiceName,
           serviceDetail: serviceDetail.trim(),
           contactNumber,
+          secondaryContact: normalizedSecondaryContact,
           address,
           city,
           latitude: toOptionalFloat(latitude) ?? 0,
@@ -1037,6 +1064,7 @@ export const updateService = async (
       serviceName,
       serviceDetail,
       contactNumber,
+      secondaryContact,
       address,
       city,
       latitude,
@@ -1062,6 +1090,13 @@ export const updateService = async (
       throw new AppError("Service not found", 404);
     }
 
+    const nextServiceName = serviceName !== undefined
+      ? normalizeServiceName(serviceName)
+      : existingService.serviceName;
+    const nextSecondaryContact = secondaryContact !== undefined
+      ? normalizeSecondaryContact(secondaryContact)
+      : existingService.secondaryContact;
+
     if (!isSuperAdmin) {
       const existingMedia = await prisma.serviceMedia.findMany({ where: { serviceId: id }, orderBy: { order: 'asc' } });
       const nextType = serviceType || existingService.serviceType;
@@ -1072,9 +1107,10 @@ export const updateService = async (
         : null;
       return submitRequest(req, id, {
         serviceType: nextType,
-        serviceName: typeof serviceName === 'string' ? serviceName.trim() : undefined,
+        serviceName: nextServiceName,
         serviceDetail: serviceDetail ?? existingService.serviceDetail,
         contactNumber: contactNumber ?? existingService.contactNumber,
+        secondaryContact: nextSecondaryContact,
         address: address ?? existingService.address,
         city: city ?? existingService.city,
         latitude: latitude ?? existingService.latitude,
@@ -1159,10 +1195,16 @@ export const updateService = async (
       where: { id },
       data: {
         ...(serviceType !== undefined ? { serviceType } : {}),
+        ...(serviceName !== undefined
+          ? { serviceName: normalizeServiceName(serviceName) }
+          : {}),
         ...(serviceDetail !== undefined
           ? { serviceDetail: String(serviceDetail).trim() }
           : {}),
         ...(contactNumber !== undefined ? { contactNumber } : {}),
+        ...(secondaryContact !== undefined
+          ? { secondaryContact: normalizeSecondaryContact(secondaryContact) }
+          : {}),
         ...(address !== undefined ? { address } : {}),
         ...(city !== undefined ? { city } : {}),
         ...(parsedLat !== undefined ? { latitude: parsedLat } : {}),

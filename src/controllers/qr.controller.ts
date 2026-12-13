@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
-import { AppError, appDateKey, validateQRData } from '../utils/helpers';
+import { AppError, appDateKey, resolveServiceDisplayName, validateQRData } from '../utils/helpers';
 import { AuthRequest } from '../middlewares/auth.middleware';
 
 type ScanningUser = {
@@ -169,7 +169,7 @@ export const scanQRCode = async (req: AuthRequest, res: Response, next: NextFunc
         bookingId: booking.id,
         bookingCode: booking.bookingCode,
         customerName: booking.customer.name,
-        serviceName: booking.service.serviceDetail,
+        serviceName: resolveServiceDisplayName(booking.service),
         bookingDate: storedBookingDate,
         serviceType: booking.service.serviceType,
         businessName: booking.service.serviceProvider.businessName,

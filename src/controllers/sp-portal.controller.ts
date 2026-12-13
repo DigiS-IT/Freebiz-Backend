@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import { Prisma, UserRole } from '@prisma/client';
 import { prisma } from '../lib/prisma';
-import { AppError } from '../utils/helpers';
+import { AppError, resolveServiceDisplayName } from '../utils/helpers';
 import { AuthRequest } from '../middlewares/auth.middleware';
 import { calculateScheduleCounts, normalizeSlotSchedule, redistributeDailyCapacity, SlotScheduleError } from '../utils/slot-schedule';
 
@@ -57,7 +57,8 @@ export const getSpDashboard = async (req: AuthRequest, res: Response, next: Next
       const cancelledCount = s.bookings.filter((b) => b.status === 'CANCELLED').length;
       return {
         id: s.id,
-        name: s.serviceDetail.split(' - ')[0] || (s.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service'),
+        name: resolveServiceDisplayName(s),
+        serviceName: s.serviceName?.trim() || null,
         type: s.serviceType.toLowerCase(),
         totalSlotCount,
         bookedCount,
@@ -380,9 +381,11 @@ export const getSpProfile = async (req: AuthRequest, res: Response, next: NextFu
           where: { isDeleted: false },
           select: {
             id: true,
+            serviceName: true,
             serviceDetail: true,
             serviceType: true,
             contactNumber: true,
+            secondaryContact: true,
             isActive: true,
           },
         },
@@ -612,7 +615,8 @@ export const getSpSlots = async (req: AuthRequest, res: Response, next: NextFunc
 
     const allSlots: any[] = [];
     const formatted = services.map((s) => {
-      const serviceName = s.serviceDetail || (s.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service');
+      const explicitServiceName = s.serviceName?.trim() || null;
+      const serviceName = resolveServiceDisplayName(s);
       const serviceType = s.serviceType.toLowerCase();
       const serviceLogo = s.media.find(m => m.mediaType === 'PHOTO')?.thumbnailUrl || s.media.find(m => m.mediaType === 'PHOTO')?.mediaUrl || s.media[0]?.mediaUrl || null;
 
@@ -650,7 +654,7 @@ export const getSpSlots = async (req: AuthRequest, res: Response, next: NextFunc
       return {
         id: s.id,
         name: serviceName,
-        serviceName,
+        serviceName: explicitServiceName,
         serviceDetail: s.serviceDetail,
         type: serviceType,
         serviceType,
@@ -659,6 +663,7 @@ export const getSpSlots = async (req: AuthRequest, res: Response, next: NextFunc
         discountedPrice: s.discountedPrice,
         discountPercentage: s.discountPercentage,
         contactNumber: s.contactNumber,
+        secondaryContact: s.secondaryContact || null,
         address: s.address,
         city: s.city,
         latitude: s.latitude,
@@ -1011,7 +1016,7 @@ export const deleteSpSlot = async (req: AuthRequest, res: Response, next: NextFu
         isDeleted: false,
       },
       include: {
-        service: { select: { id: true, serviceDetail: true, serviceType: true } },
+        service: { select: { id: true, serviceName: true, serviceDetail: true, serviceType: true } },
       },
     });
 

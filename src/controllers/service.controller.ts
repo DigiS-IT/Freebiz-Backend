@@ -3,6 +3,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import {
   AppError,
+  appDateKey,
+  appTodayUtcDate,
   calculateDistance,
   formatDistance,
   getDiscountTier,
@@ -14,7 +16,10 @@ import { AuthRequest } from "../middlewares/auth.middleware";
 import { findNearbyServices } from "../utils/geo";
 import { getSlotCapacityForDate } from "../utils/slot-schedule";
 import { submitRequest } from "./service-approval.controller";
-import { buildActivePublicServiceWhere } from "../constants/service-categories";
+import {
+  buildActivePublicServiceConditions,
+  buildActivePublicServiceWhere,
+} from "../constants/service-categories";
 
 function extractProviderCategories(serviceProvider: any): string[] {
   const seen = new Set<string>();
@@ -90,11 +95,11 @@ export const getServices = async (
 
     // Build where clause. Keep each group in AND so adding search/city filters
     // cannot replace the availability/date conditions above it.
-    const where: Prisma.ServiceWhereInput = {
-      isActive: true,
-      isDeleted: false,
-      serviceMode: "IN_PERSON",
-    };
+    const now = new Date();
+    const todayKey = appDateKey(now);
+    const todayDate = appTodayUtcDate(now);
+
+    const where: Prisma.ServiceWhereInput = {};
     const excludedProviderId = (
       req as Request & { excludeServiceProviderId?: string }
     ).excludeServiceProviderId;
@@ -102,17 +107,9 @@ export const getServices = async (
       where.serviceProviderId = { not: excludedProviderId };
     }
 
-    // Filter out expired services and those not started yet
-    const todayStr = new Date().toISOString().split("T")[0];
-    const todayDate = new Date(todayStr);
-    const andFilters: Prisma.ServiceWhereInput[] = [
-      {
-        OR: [{ endDate: null }, { endDate: { gte: todayDate } }],
-      },
-      {
-        OR: [{ startDate: null }, { startDate: { lte: todayDate } }],
-      },
-    ];
+    // Filter out expired/inactive services, expired slots, and expired subscriptions
+    const andFilters: Prisma.ServiceWhereInput[] =
+      buildActivePublicServiceConditions(todayDate);
 
     // Filter by service type
     if (normalizedType === "FREE") {
@@ -263,7 +260,7 @@ export const getServices = async (
     );
 
     // Get services with slot info
-    const todayStartUtc = new Date(`${new Date().toISOString().split("T")[0]}T00:00:00.000Z`);
+    const todayStartUtc = todayDate;
     const services = await prisma.service.findMany({
       where,
       include: {
@@ -279,6 +276,16 @@ export const getServices = async (
               orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
               select: { id: true, name: true, sortOrder: true },
             },
+            subscriptions: {
+              where: {
+                status: "ACTIVE",
+                startDate: { lte: todayDate },
+                endDate: { gte: todayDate },
+              },
+              orderBy: { endDate: "desc" },
+              take: 1,
+              select: { startDate: true, endDate: true },
+            },
           },
         },
         media: {
@@ -286,7 +293,9 @@ export const getServices = async (
           select: { id: true, mediaUrl: true, mediaType: true, order: true },
         },
         subServices: {
-          where: { isActive: true },
+          where: {
+            AND: buildActivePublicServiceConditions(todayDate),
+          },
           include: {
             media: {
               orderBy: { order: "asc" },
@@ -297,13 +306,26 @@ export const getServices = async (
                 order: true,
               },
             },
+            slots: {
+              where: {
+                isActive: true,
+                isDeleted: false,
+                startDate: { lte: todayStartUtc },
+                endDate: { gte: todayStartUtc },
+              },
+              select: {
+                startDate: true,
+                endDate: true,
+                dailyCount: true,
+              },
+            },
           },
         },
         slots: {
           where: {
             isActive: true,
             isDeleted: false,
-            startDate: { lte: new Date() },
+            startDate: { lte: todayStartUtc },
             endDate: { gte: todayStartUtc },
           },
           select: {
@@ -315,7 +337,7 @@ export const getServices = async (
               select: {
                 bookings: {
                   where: {
-                    bookingDate: { gte: new Date() },
+                    bookingDate: { gte: todayStartUtc },
                     status: { not: "CANCELLED" },
                   },
                 },
@@ -354,16 +376,21 @@ export const getServices = async (
         }
 
         // Calculate available slots for today
-        const today = new Date().toISOString().split("T")[0];
         const todaySlot = s.slots.find(
           (slot: any) =>
-            today >= slot.startDate.toISOString().split("T")[0] &&
-            today <= slot.endDate.toISOString().split("T")[0],
+            todayKey >= slot.startDate.toISOString().split("T")[0] &&
+            todayKey <= slot.endDate.toISOString().split("T")[0],
         );
 
         const bookedToday = todaySlot?._count.bookings || 0;
         const dailyCount = todaySlot?.dailyCount || 0;
         const availableToday = Math.max(0, dailyCount - bookedToday);
+        const activeSub = s.serviceProvider.subscriptions?.[0] || null;
+        const slotDates = s.slots.map((slot: any) => ({
+          startDate: slot.startDate,
+          endDate: slot.endDate,
+          dailyCount: slot.dailyCount,
+        }));
 
         return {
           id: s.id,
@@ -383,6 +410,10 @@ export const getServices = async (
           termsAndConditions: s.termsAndConditions,
           startDate: s.startDate,
           endDate: s.endDate,
+          ...(activeSub && {
+            providerStartDate: activeSub.startDate,
+            providerEndDate: activeSub.endDate,
+          }),
           // Discount info
           actualPrice: s.actualPrice,
           discountedPrice: s.discountedPrice,
@@ -397,16 +428,12 @@ export const getServices = async (
           // Distance
           distance,
           distanceText,
-          // Availability (default to available so newly created services are immediately visible)
+          // Availability (default to available when no slots are configured yet)
           hasActiveSlot: true,
           availableToday: s.slots.length > 0 ? availableToday : 50,
           perPersonMaxRegistration:
             (s.slots[0] as any)?.perPersonMaxRegistration ?? 1,
-          slotDates: s.slots.map((slot: any) => ({
-            startDate: slot.startDate,
-            endDate: slot.endDate,
-            dailyCount: slot.dailyCount,
-          })),
+          slotDates,
           // Sub-services (free services linked under discount service)
           subServices: s.subServices
             ? s.subServices.map((sub: any) => ({
@@ -420,9 +447,25 @@ export const getServices = async (
                 city: sub.city,
                 latitude: sub.latitude,
                 longitude: sub.longitude,
+                specialInstructions: sub.specialInstructions,
+                termsAndConditions: sub.termsAndConditions,
                 startDate: sub.startDate,
                 endDate: sub.endDate,
-                thumbnailUrl: sub.media[0]?.mediaUrl || null,
+                ...(activeSub && {
+                  providerStartDate: activeSub.startDate,
+                  providerEndDate: activeSub.endDate,
+                }),
+                hasActiveSlot: true,
+                slotDates:
+                  sub.slots && sub.slots.length > 0
+                    ? sub.slots.map((slot: any) => ({
+                        startDate: slot.startDate,
+                        endDate: slot.endDate,
+                        dailyCount: slot.dailyCount,
+                      }))
+                    : slotDates,
+                isActive: sub.isActive,
+                thumbnailUrl: sub.media?.[0]?.mediaUrl || null,
                 media: sub.media || [],
                 images: (sub.media || [])
                   .map((m: any) => m.mediaUrl)
@@ -445,6 +488,7 @@ export const getServices = async (
     res.status(200).json({
       success: true,
       data: {
+        serverTime: now.toISOString(),
         services: filteredServices,
         pagination: {
           page: parseInt(page as string),
@@ -513,7 +557,9 @@ export const getServiceById = async (
 ) => {
   try {
     const { id } = req.params;
-    const todayStartUtc = new Date(`${new Date().toISOString().split("T")[0]}T00:00:00.000Z`);
+    const now = new Date();
+    const today = appDateKey(now);
+    const todayStartUtc = appTodayUtcDate(now);
 
     const service = await prisma.service.findUnique({
       where: { id },
@@ -531,6 +577,14 @@ export const getServiceById = async (
               orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
               select: { id: true, name: true, sortOrder: true },
             },
+            subscriptions: {
+              select: { status: true, startDate: true, endDate: true },
+            },
+          },
+        },
+        _count: {
+          select: {
+            slots: { where: { isDeleted: false } },
           },
         },
         media: {
@@ -545,7 +599,9 @@ export const getServiceById = async (
           orderBy: { startDate: "asc" },
         },
         subServices: {
-          where: { isActive: true },
+          where: {
+            AND: buildActivePublicServiceConditions(todayStartUtc),
+          },
           include: {
             media: {
               where: { mediaType: "PHOTO" },
@@ -573,10 +629,31 @@ export const getServiceById = async (
       throw new AppError("This service is currently unavailable", 400);
     }
 
+    const subs = service.serviceProvider.subscriptions || [];
+    const hasActiveSub =
+      subs.length === 0 ||
+      subs.some(
+        (sub) =>
+          sub.status === "ACTIVE" &&
+          sub.startDate <= todayStartUtc &&
+          sub.endDate >= todayStartUtc,
+      );
+    const isServiceOutsideDates =
+      (service.startDate != null && service.startDate > todayStartUtc) ||
+      (service.endDate != null && service.endDate < todayStartUtc);
+    const hasOnlyExpiredSlots =
+      (service as any)._count?.slots > 0 && service.slots.length === 0;
+
+    if (!hasActiveSub || isServiceOutsideDates || hasOnlyExpiredSlots) {
+      throw new AppError(
+        "This service is no longer valid. Please select another service.",
+        404,
+      );
+    }
+
     // Build available dates map
     const availableDates: Record<string, number> = {};
     const availableTimeSlots: Record<string, { startTime: string; endTime: string; availableCount: number }[]> = {};
-    const today = new Date().toISOString().split("T")[0];
     if (service.slots.length > 0) {
       const nextDate = new Date(`${today}T00:00:00.000Z`);
       for (let day = 0; day < 90; day++) {
@@ -767,13 +844,12 @@ export const getHomeCategories = async (
   try {
     const { city } = req.query;
 
-    const where: any = {
-      isActive: true,
-      serviceMode: "IN_PERSON",
+    const where: Prisma.ServiceWhereInput = {
+      AND: buildActivePublicServiceConditions(),
     };
 
     if (city) {
-      where.city = city;
+      where.city = String(city);
     }
 
     const [

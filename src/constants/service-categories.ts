@@ -1,4 +1,5 @@
 import { Prisma, PrismaClient } from '@prisma/client';
+import { appTodayUtcDate } from '../utils/helpers';
 
 export interface DefaultServiceCategoryItem {
   name: string;
@@ -152,12 +153,64 @@ export function validateServiceCategoryName(rawInput: unknown): { name?: string;
 }
 
 /**
+ * Returns core Prisma AND conditions for currently active, non-deleted, non-expired public in-person services.
+ */
+export function buildActivePublicServiceConditions(
+  todayDate: Date = appTodayUtcDate(),
+): Prisma.ServiceWhereInput[] {
+  return [
+    {
+      isActive: true,
+      isDeleted: false,
+      serviceMode: 'IN_PERSON',
+    },
+    {
+      OR: [{ endDate: null }, { endDate: { gte: todayDate } }],
+    },
+    {
+      OR: [{ startDate: null }, { startDate: { lte: todayDate } }],
+    },
+    // Exclude services whose configured slots have all expired or been deactivated;
+    // services with no configured slots yet remain bookable via auto-provisioning.
+    {
+      OR: [
+        { slots: { none: { isDeleted: false } } },
+        {
+          slots: {
+            some: {
+              isActive: true,
+              isDeleted: false,
+              startDate: { lte: todayDate },
+              endDate: { gte: todayDate },
+            },
+          },
+        },
+      ],
+    },
+    {
+      serviceProvider: {
+        isDisabled: false,
+        OR: [
+          { subscriptions: { none: {} } },
+          {
+            subscriptions: {
+              some: {
+                status: 'ACTIVE',
+                startDate: { lte: todayDate },
+                endDate: { gte: todayDate },
+              },
+            },
+          },
+        ],
+      },
+    },
+  ];
+}
+
+/**
  * Builds the Prisma filter for currently active, non-deleted, non-expired public in-person services.
  */
 export function buildActivePublicServiceWhere(serviceType?: string): Prisma.ServiceWhereInput {
-  const todayStr = new Date().toISOString().split('T')[0];
-  const todayDate = new Date(todayStr);
-
   const requestedType = String(serviceType ?? '').trim().toUpperCase();
   const normalizedType =
     requestedType === 'DEAL' || requestedType === 'DISCOUNT'
@@ -165,14 +218,7 @@ export function buildActivePublicServiceWhere(serviceType?: string): Prisma.Serv
       : requestedType;
 
   const where: Prisma.ServiceWhereInput = {
-    isActive: true,
-    isDeleted: false,
-    serviceMode: 'IN_PERSON',
-    OR: [{ endDate: null }, { endDate: { gte: todayDate } }],
-    AND: [{ OR: [{ startDate: null }, { startDate: { lte: todayDate } }] }],
-    serviceProvider: {
-      isDisabled: false,
-    },
+    AND: buildActivePublicServiceConditions(),
   };
 
   if (normalizedType === 'FREE' || normalizedType === 'DISCOUNTED') {

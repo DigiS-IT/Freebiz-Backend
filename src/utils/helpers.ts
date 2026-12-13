@@ -73,6 +73,10 @@ export const appDateKey = (date: Date): string => {
   return `${values.year}-${values.month}-${values.day}`;
 };
 
+/** Start of today's application calendar day (UTC midnight date key for @db.Date comparisons). */
+export const appTodayUtcDate = (now: Date = new Date()): Date =>
+  new Date(`${appDateKey(now)}T00:00:00.000Z`);
+
 export const generateQRData = (bookingCode: string, serviceId: string, bookingDate: string, secret: string): string => {
   const payload = {
     bc: bookingCode,

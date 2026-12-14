@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import { Prisma, UserRole } from '@prisma/client';
 import { prisma } from '../lib/prisma';
-import { AppError } from '../utils/helpers';
+import { AppError, resolveServiceDisplayName, normalizeSecondaryContact } from '../utils/helpers';
 import { AuthRequest } from '../middlewares/auth.middleware';
 import { calculateScheduleCounts, normalizeSlotSchedule, redistributeDailyCapacity, SlotScheduleError } from '../utils/slot-schedule';
 
@@ -997,6 +997,22 @@ export const createSpUser = async (req: AuthRequest, res: Response, next: NextFu
 
     if (!phone || !password) {
       throw new AppError('Phone and password are required', 400);
+    }
+
+    // Staff must not use the service provider admin's own mobile number.
+    // Normalize both sides so "+919841820610" and "9841820610" are treated as identical,
+    // preventing the admin from losing web access when a staff account reuses their number.
+    const normalizedStaffPhone = normalizeSecondaryContact(phone)
+    const normalizedAdminPhone = normalizeSecondaryContact(req.user!.phone)
+    if (
+      normalizedStaffPhone &&
+      normalizedAdminPhone &&
+      normalizedStaffPhone === normalizedAdminPhone
+    ) {
+      throw new AppError(
+        "Staff mobile number cannot be the same as the service provider admin's mobile number",
+        400
+      );
     }
 
     // Check if user already exists with this phone number

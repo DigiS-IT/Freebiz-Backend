@@ -57,6 +57,20 @@ npm run dev
 ```
 The server will start on `http://localhost:3000` with the API root mounted at `http://localhost:3000/api/v1`.
 
+### Production Release: Apply Database Migrations
+Run migrations against the **production** `DATABASE_URL` before starting the new backend version. Do not use `prisma migrate dev` in production.
+
+```bash
+# From the backend release directory, with DATABASE_URL set to the production PostgreSQL database
+npm ci
+npm run prisma:generate
+npm run prisma:migrate:deploy
+npm run build
+pm2 reload ecosystem.config.js --env production --update-env
+```
+
+`prisma migrate deploy` applies committed migration files once and safely skips migrations already recorded in `_prisma_migrations`. Keep the production database URL in the deployment platform's secret settings; do not commit it to this repository. If a release starts failing with Prisma `P2021` because a newly added table is missing, apply the pending migration to that same database, then restart the backend.
+
 ---
 
 ## Default & Testing Credentials
@@ -101,6 +115,7 @@ The following numbers automatically accept OTP **`123456`**:
 | `npm run start` | Run compiled production build from `dist/app.js` |
 | `npm run prisma:generate` | Regenerate Prisma client |
 | `npm run prisma:migrate` | Run database migrations |
+| `npm run prisma:migrate:deploy` | Apply committed migrations in staging/production |
 | `npm run prisma:studio` | Launch visual database manager in browser |
 | `npm run prisma:seed` | Seed initial database state |
 | `npm run create-superadmin` | Create or update Super Admin account via CLI |

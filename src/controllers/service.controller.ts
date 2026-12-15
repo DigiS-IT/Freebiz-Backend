@@ -3,14 +3,63 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import {
   AppError,
+  appDateKey,
+  appTodayUtcDate,
   calculateDistance,
   formatDistance,
   getDiscountTier,
+  normalizeSecondaryContact,
+  normalizeServiceName,
   paginate,
 } from "../utils/helpers";
 import { AuthRequest } from "../middlewares/auth.middleware";
 import { findNearbyServices } from "../utils/geo";
 import { getSlotCapacityForDate } from "../utils/slot-schedule";
+import { submitRequest } from "./service-approval.controller";
+import {
+  buildActivePublicServiceConditions,
+  buildActivePublicServiceWhere,
+} from "../constants/service-categories";
+
+function extractProviderCategories(serviceProvider: any): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+
+  if (Array.isArray(serviceProvider?.serviceCategories)) {
+    const sorted = [...serviceProvider.serviceCategories].sort(
+      (a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0),
+    );
+    for (const cat of sorted) {
+      const name = typeof cat?.name === "string" ? cat.name.trim() : "";
+      if (name && !seen.has(name.toLowerCase())) {
+        seen.add(name.toLowerCase());
+        names.push(name);
+      }
+    }
+  }
+
+  const primaryName =
+    typeof serviceProvider?.serviceCategory?.name === "string"
+      ? serviceProvider.serviceCategory.name.trim()
+      : "";
+  if (primaryName && !seen.has(primaryName.toLowerCase())) {
+    names.push(primaryName);
+  }
+
+  return names;
+}
+
+function toOptionalFloat(val: unknown): number | undefined {
+  if (val === undefined || val === null || val === "") return undefined;
+  const parsed = parseFloat(String(val));
+  return Number.isNaN(parsed) ? undefined : parsed;
+}
+
+function toNullableFloat(val: unknown): number | null {
+  if (val === undefined || val === null || val === "") return null;
+  const parsed = parseFloat(String(val));
+  return Number.isNaN(parsed) ? null : parsed;
+}
 
 // ============================================
 // GET SERVICES FOR CUSTOMER (With Location)
@@ -24,6 +73,7 @@ export const getServices = async (
   try {
     const {
       serviceType,
+      category,
       minDiscount,
       maxDiscount,
       maxDistance,
@@ -45,11 +95,11 @@ export const getServices = async (
 
     // Build where clause. Keep each group in AND so adding search/city filters
     // cannot replace the availability/date conditions above it.
-    const where: Prisma.ServiceWhereInput = {
-      isActive: true,
-      isDeleted: false,
-      serviceMode: "IN_PERSON",
-    };
+    const now = new Date();
+    const todayKey = appDateKey(now);
+    const todayDate = appTodayUtcDate(now);
+
+    const where: Prisma.ServiceWhereInput = {};
     const excludedProviderId = (
       req as Request & { excludeServiceProviderId?: string }
     ).excludeServiceProviderId;
@@ -57,17 +107,9 @@ export const getServices = async (
       where.serviceProviderId = { not: excludedProviderId };
     }
 
-    // Filter out expired services and those not started yet
-    const todayStr = new Date().toISOString().split("T")[0];
-    const todayDate = new Date(todayStr);
-    const andFilters: Prisma.ServiceWhereInput[] = [
-      {
-        OR: [{ endDate: null }, { endDate: { gte: todayDate } }],
-      },
-      {
-        OR: [{ startDate: null }, { startDate: { lte: todayDate } }],
-      },
-    ];
+    // Filter out expired/inactive services, expired slots, and expired subscriptions
+    const andFilters: Prisma.ServiceWhereInput[] =
+      buildActivePublicServiceConditions(todayDate);
 
     // Filter by service type
     if (normalizedType === "FREE") {
@@ -111,6 +153,31 @@ export const getServices = async (
           })),
         });
       }
+    }
+
+    // Filter by service category (matches multi-category relation or primary category)
+    if (category && String(category).trim() && String(category).trim().toUpperCase() !== "ALL") {
+      const categoryTerm = String(category).trim();
+      andFilters.push({
+        serviceProvider: {
+          OR: [
+            {
+              serviceCategories: {
+                some: {
+                  isActive: true,
+                  name: { equals: categoryTerm, mode: "insensitive" },
+                },
+              },
+            },
+            {
+              serviceCategory: {
+                isActive: true,
+                name: { equals: categoryTerm, mode: "insensitive" },
+              },
+            },
+          ],
+        },
+      });
     }
 
     // Search by SP name or location
@@ -193,18 +260,42 @@ export const getServices = async (
     );
 
     // Get services with slot info
+    const todayStartUtc = todayDate;
     const services = await prisma.service.findMany({
       where,
       include: {
         serviceProvider: {
-          select: { businessName: true, isDisabled: true },
+          select: {
+            businessName: true,
+            isDisabled: true,
+            serviceCategory: {
+              select: { id: true, name: true, sortOrder: true },
+            },
+            serviceCategories: {
+              where: { isActive: true },
+              orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+              select: { id: true, name: true, sortOrder: true },
+            },
+            subscriptions: {
+              where: {
+                status: "ACTIVE",
+                startDate: { lte: todayDate },
+                endDate: { gte: todayDate },
+              },
+              orderBy: { endDate: "desc" },
+              take: 1,
+              select: { startDate: true, endDate: true },
+            },
+          },
         },
         media: {
           orderBy: { order: "asc" },
           select: { id: true, mediaUrl: true, mediaType: true, order: true },
         },
         subServices: {
-          where: { isActive: true },
+          where: {
+            AND: buildActivePublicServiceConditions(todayDate),
+          },
           include: {
             media: {
               orderBy: { order: "asc" },
@@ -215,23 +306,38 @@ export const getServices = async (
                 order: true,
               },
             },
+            slots: {
+              where: {
+                isActive: true,
+                isDeleted: false,
+                startDate: { lte: todayStartUtc },
+                endDate: { gte: todayStartUtc },
+              },
+              select: {
+                startDate: true,
+                endDate: true,
+                dailyCount: true,
+              },
+            },
           },
         },
         slots: {
           where: {
             isActive: true,
-            startDate: { lte: new Date() },
-            endDate: { gte: new Date() },
+            isDeleted: false,
+            startDate: { lte: todayStartUtc },
+            endDate: { gte: todayStartUtc },
           },
           select: {
             startDate: true,
             endDate: true,
             dailyCount: true,
+            perPersonMaxRegistration: true,
             _count: {
               select: {
                 bookings: {
                   where: {
-                    bookingDate: { gte: new Date() },
+                    bookingDate: { gte: todayStartUtc },
                     status: { not: "CANCELLED" },
                   },
                 },
@@ -270,23 +376,32 @@ export const getServices = async (
         }
 
         // Calculate available slots for today
-        const today = new Date().toISOString().split("T")[0];
         const todaySlot = s.slots.find(
           (slot: any) =>
-            today >= slot.startDate.toISOString().split("T")[0] &&
-            today <= slot.endDate.toISOString().split("T")[0],
+            todayKey >= slot.startDate.toISOString().split("T")[0] &&
+            todayKey <= slot.endDate.toISOString().split("T")[0],
         );
 
         const bookedToday = todaySlot?._count.bookings || 0;
         const dailyCount = todaySlot?.dailyCount || 0;
         const availableToday = Math.max(0, dailyCount - bookedToday);
+        const activeSub = s.serviceProvider.subscriptions?.[0] || null;
+        const slotDates = s.slots.map((slot: any) => ({
+          startDate: slot.startDate,
+          endDate: slot.endDate,
+          dailyCount: slot.dailyCount,
+        }));
 
         return {
           id: s.id,
           businessName: s.serviceProvider.businessName,
+          serviceCategories: extractProviderCategories(s.serviceProvider),
+          serviceCategory: extractProviderCategories(s.serviceProvider)[0] || null,
           serviceType: s.serviceType,
+          serviceName: s.serviceName || null,
           serviceDetail: s.serviceDetail,
           contactNumber: s.contactNumber,
+          secondaryContact: s.secondaryContact || null,
           address: s.address,
           city: s.city,
           latitude: s.latitude,
@@ -295,6 +410,10 @@ export const getServices = async (
           termsAndConditions: s.termsAndConditions,
           startDate: s.startDate,
           endDate: s.endDate,
+          ...(activeSub && {
+            providerStartDate: activeSub.startDate,
+            providerEndDate: activeSub.endDate,
+          }),
           // Discount info
           actualPrice: s.actualPrice,
           discountedPrice: s.discountedPrice,
@@ -309,28 +428,44 @@ export const getServices = async (
           // Distance
           distance,
           distanceText,
-          // Availability (default to available so newly created services are immediately visible)
+          // Availability (default to available when no slots are configured yet)
           hasActiveSlot: true,
           availableToday: s.slots.length > 0 ? availableToday : 50,
-          slotDates: s.slots.map((slot: any) => ({
-            startDate: slot.startDate,
-            endDate: slot.endDate,
-            dailyCount: slot.dailyCount,
-          })),
+          perPersonMaxRegistration:
+            (s.slots[0] as any)?.perPersonMaxRegistration ?? 1,
+          slotDates,
           // Sub-services (free services linked under discount service)
           subServices: s.subServices
             ? s.subServices.map((sub: any) => ({
                 id: sub.id,
                 serviceType: sub.serviceType,
+                serviceName: sub.serviceName || null,
                 serviceDetail: sub.serviceDetail,
                 contactNumber: sub.contactNumber,
+                secondaryContact: sub.secondaryContact || null,
                 address: sub.address,
                 city: sub.city,
                 latitude: sub.latitude,
                 longitude: sub.longitude,
+                specialInstructions: sub.specialInstructions,
+                termsAndConditions: sub.termsAndConditions,
                 startDate: sub.startDate,
                 endDate: sub.endDate,
-                thumbnailUrl: sub.media[0]?.mediaUrl || null,
+                ...(activeSub && {
+                  providerStartDate: activeSub.startDate,
+                  providerEndDate: activeSub.endDate,
+                }),
+                hasActiveSlot: true,
+                slotDates:
+                  sub.slots && sub.slots.length > 0
+                    ? sub.slots.map((slot: any) => ({
+                        startDate: slot.startDate,
+                        endDate: slot.endDate,
+                        dailyCount: slot.dailyCount,
+                      }))
+                    : slotDates,
+                isActive: sub.isActive,
+                thumbnailUrl: sub.media?.[0]?.mediaUrl || null,
                 media: sub.media || [],
                 images: (sub.media || [])
                   .map((m: any) => m.mediaUrl)
@@ -353,6 +488,7 @@ export const getServices = async (
     res.status(200).json({
       success: true,
       data: {
+        serverTime: now.toISOString(),
         services: filteredServices,
         pagination: {
           page: parseInt(page as string),
@@ -421,12 +557,35 @@ export const getServiceById = async (
 ) => {
   try {
     const { id } = req.params;
+    const now = new Date();
+    const today = appDateKey(now);
+    const todayStartUtc = appTodayUtcDate(now);
 
     const service = await prisma.service.findUnique({
       where: { id },
       include: {
         serviceProvider: {
-          select: { id: true, businessName: true, isDisabled: true },
+          select: {
+            id: true,
+            businessName: true,
+            isDisabled: true,
+            serviceCategory: {
+              select: { id: true, name: true, sortOrder: true },
+            },
+            serviceCategories: {
+              where: { isActive: true },
+              orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+              select: { id: true, name: true, sortOrder: true },
+            },
+            subscriptions: {
+              select: { status: true, startDate: true, endDate: true },
+            },
+          },
+        },
+        _count: {
+          select: {
+            slots: { where: { isDeleted: false } },
+          },
         },
         media: {
           orderBy: { order: "asc" },
@@ -435,12 +594,14 @@ export const getServiceById = async (
           where: {
             isActive: true,
             isDeleted: false,
-            endDate: { gte: new Date() },
+            endDate: { gte: todayStartUtc },
           },
           orderBy: { startDate: "asc" },
         },
         subServices: {
-          where: { isActive: true },
+          where: {
+            AND: buildActivePublicServiceConditions(todayStartUtc),
+          },
           include: {
             media: {
               where: { mediaType: "PHOTO" },
@@ -468,10 +629,31 @@ export const getServiceById = async (
       throw new AppError("This service is currently unavailable", 400);
     }
 
+    const subs = service.serviceProvider.subscriptions || [];
+    const hasActiveSub =
+      subs.length === 0 ||
+      subs.some(
+        (sub) =>
+          sub.status === "ACTIVE" &&
+          sub.startDate <= todayStartUtc &&
+          sub.endDate >= todayStartUtc,
+      );
+    const isServiceOutsideDates =
+      (service.startDate != null && service.startDate > todayStartUtc) ||
+      (service.endDate != null && service.endDate < todayStartUtc);
+    const hasOnlyExpiredSlots =
+      (service as any)._count?.slots > 0 && service.slots.length === 0;
+
+    if (!hasActiveSub || isServiceOutsideDates || hasOnlyExpiredSlots) {
+      throw new AppError(
+        "This service is no longer valid. Please select another service.",
+        404,
+      );
+    }
+
     // Build available dates map
     const availableDates: Record<string, number> = {};
     const availableTimeSlots: Record<string, { startTime: string; endTime: string; availableCount: number }[]> = {};
-    const today = new Date().toISOString().split("T")[0];
     if (service.slots.length > 0) {
       const nextDate = new Date(`${today}T00:00:00.000Z`);
       for (let day = 0; day < 90; day++) {
@@ -545,9 +727,13 @@ export const getServiceById = async (
       data: {
         id: service.id,
         businessName: service.serviceProvider.businessName,
+        serviceCategories: extractProviderCategories(service.serviceProvider),
+        serviceCategory: extractProviderCategories(service.serviceProvider)[0] || null,
         serviceType: service.serviceType,
+        serviceName: service.serviceName || null,
         serviceDetail: service.serviceDetail,
         contactNumber: service.contactNumber,
+        secondaryContact: service.secondaryContact || null,
         address: service.address,
         city: service.city,
         latitude: service.latitude,
@@ -573,8 +759,10 @@ export const getServiceById = async (
           ? (service as any).subServices.map((sub: any) => ({
               id: sub.id,
               serviceType: sub.serviceType,
+              serviceName: sub.serviceName || null,
               serviceDetail: sub.serviceDetail,
               contactNumber: sub.contactNumber,
+              secondaryContact: sub.secondaryContact || null,
               address: sub.address,
               city: sub.city,
               latitude: sub.latitude,
@@ -598,6 +786,53 @@ export const getServiceById = async (
 };
 
 // ============================================
+// GET PUBLIC SERVICE CATEGORIES
+// ============================================
+
+export const getServiceCategories = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    const requestedServiceType =
+      typeof req.query.serviceType === "string" ? req.query.serviceType : undefined;
+    const activeServiceWhere = buildActivePublicServiceWhere(requestedServiceType);
+    const activeProviderFilter: Prisma.ServiceProviderProfileWhereInput = {
+      isDisabled: false,
+      services: {
+        some: activeServiceWhere,
+      },
+    };
+
+    const categories = await prisma.serviceCategory.findMany({
+      where: {
+        isActive: true,
+        OR: [
+          { providers: { some: activeProviderFilter } },
+          { multiProviders: { some: activeProviderFilter } },
+        ],
+      },
+      orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+      select: {
+        id: true,
+        name: true,
+        sortOrder: true,
+      },
+    });
+
+    res.status(200).json({
+      success: true,
+      data: {
+        categories,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================
 // GET HOME SCREEN CATEGORY COUNTS
 // ============================================
 
@@ -609,13 +844,12 @@ export const getHomeCategories = async (
   try {
     const { city } = req.query;
 
-    const where: any = {
-      isActive: true,
-      serviceMode: "IN_PERSON",
+    const where: Prisma.ServiceWhereInput = {
+      AND: buildActivePublicServiceConditions(),
     };
 
     if (city) {
-      where.city = city;
+      where.city = String(city);
     }
 
     const [
@@ -698,8 +932,10 @@ export const createService = async (
 
     const {
       serviceType,
+      serviceName,
       serviceDetail,
       contactNumber,
+      secondaryContact,
       address,
       city,
       latitude,
@@ -714,6 +950,9 @@ export const createService = async (
       media,
     } = req.body;
 
+    const normalizedServiceName = normalizeServiceName(serviceName);
+    const normalizedSecondaryContact = normalizeSecondaryContact(secondaryContact);
+
     if (!specialInstructions || !specialInstructions.trim()) {
       throw new AppError("Special instructions are mandatory", 400);
     }
@@ -726,6 +965,33 @@ export const createService = async (
       : [];
     if (photos.length < 3) {
       throw new AppError("At least 3 photos are mandatory", 400);
+    }
+
+    // Provider submissions remain private until a Super Admin approves them.
+    if (!isSuperAdmin) {
+      const discountPercentage = serviceType === "DISCOUNTED" && actualPrice && discountedPrice
+        ? Math.round(((actualPrice - discountedPrice) / actualPrice) * 100)
+        : null;
+      return submitRequest(req, null, {
+        serviceType,
+        serviceName: normalizedServiceName,
+        serviceDetail,
+        contactNumber,
+        secondaryContact: normalizedSecondaryContact,
+        address,
+        city,
+        latitude: Number(latitude),
+        longitude: Number(longitude),
+        specialInstructions,
+        termsAndConditions,
+        actualPrice: serviceType === "FREE" ? null : actualPrice,
+        discountedPrice: serviceType === "FREE" ? null : discountedPrice,
+        discountPercentage,
+        parentId,
+        startDate,
+        endDate,
+        media,
+      }, res);
     }
 
     let discountPercentage = null;
@@ -750,20 +1016,20 @@ export const createService = async (
       service = await prisma.service.update({
         where: { id: existingDeletedService.id },
         data: {
+          serviceName: normalizedServiceName,
           serviceDetail: serviceDetail.trim(),
           contactNumber,
+          secondaryContact: normalizedSecondaryContact,
           address,
           city,
-          latitude: parseFloat(latitude.toString()),
-          longitude: parseFloat(longitude.toString()),
+          latitude: toOptionalFloat(latitude) ?? 0,
+          longitude: toOptionalFloat(longitude) ?? 0,
           specialInstructions: specialInstructions.trim(),
           termsAndConditions: termsAndConditions.trim(),
           actualPrice:
-            serviceType === "FREE" ? null : parseFloat(actualPrice.toString()),
+            serviceType === "FREE" ? null : toNullableFloat(actualPrice),
           discountedPrice:
-            serviceType === "FREE"
-              ? null
-              : parseFloat(discountedPrice.toString()),
+            serviceType === "FREE" ? null : toNullableFloat(discountedPrice),
           discountPercentage,
           parentId: serviceType === "FREE" ? parentId || null : null,
           startDate: startDate ? new Date(startDate) : null,
@@ -793,20 +1059,20 @@ export const createService = async (
         data: {
           serviceProviderId: spId,
           serviceType,
+          serviceName: normalizedServiceName,
           serviceDetail: serviceDetail.trim(),
           contactNumber,
+          secondaryContact: normalizedSecondaryContact,
           address,
           city,
-          latitude: parseFloat(latitude.toString()),
-          longitude: parseFloat(longitude.toString()),
+          latitude: toOptionalFloat(latitude) ?? 0,
+          longitude: toOptionalFloat(longitude) ?? 0,
           specialInstructions: specialInstructions.trim(),
           termsAndConditions: termsAndConditions.trim(),
           actualPrice:
-            serviceType === "FREE" ? null : parseFloat(actualPrice.toString()),
+            serviceType === "FREE" ? null : toNullableFloat(actualPrice),
           discountedPrice:
-            serviceType === "FREE"
-              ? null
-              : parseFloat(discountedPrice.toString()),
+            serviceType === "FREE" ? null : toNullableFloat(discountedPrice),
           discountPercentage,
           parentId: serviceType === "FREE" ? parentId || null : null,
           startDate: startDate ? new Date(startDate) : null,
@@ -881,8 +1147,10 @@ export const updateService = async (
     const { id } = req.params;
     const {
       serviceType,
+      serviceName,
       serviceDetail,
       contactNumber,
+      secondaryContact,
       address,
       city,
       latitude,
@@ -908,6 +1176,43 @@ export const updateService = async (
       throw new AppError("Service not found", 404);
     }
 
+    const nextServiceName = serviceName !== undefined
+      ? normalizeServiceName(serviceName)
+      : existingService.serviceName;
+    const nextSecondaryContact = secondaryContact !== undefined
+      ? normalizeSecondaryContact(secondaryContact)
+      : existingService.secondaryContact;
+
+    if (!isSuperAdmin) {
+      const existingMedia = await prisma.serviceMedia.findMany({ where: { serviceId: id }, orderBy: { order: 'asc' } });
+      const nextType = serviceType || existingService.serviceType;
+      const nextActual = actualPrice !== undefined ? actualPrice : existingService.actualPrice;
+      const nextDiscounted = discountedPrice !== undefined ? discountedPrice : existingService.discountedPrice;
+      const discountPercentage = nextType === 'DISCOUNTED' && nextActual && nextDiscounted
+        ? Math.round(((Number(nextActual) - Number(nextDiscounted)) / Number(nextActual)) * 100)
+        : null;
+      return submitRequest(req, id, {
+        serviceType: nextType,
+        serviceName: nextServiceName,
+        serviceDetail: serviceDetail ?? existingService.serviceDetail,
+        contactNumber: contactNumber ?? existingService.contactNumber,
+        secondaryContact: nextSecondaryContact,
+        address: address ?? existingService.address,
+        city: city ?? existingService.city,
+        latitude: latitude ?? existingService.latitude,
+        longitude: longitude ?? existingService.longitude,
+        specialInstructions: specialInstructions ?? existingService.specialInstructions,
+        termsAndConditions: termsAndConditions ?? existingService.termsAndConditions,
+        actualPrice: nextType === 'FREE' ? null : nextActual,
+        discountedPrice: nextType === 'FREE' ? null : nextDiscounted,
+        discountPercentage,
+        parentId: nextType === 'FREE' ? (parentId ?? existingService.parentId) : null,
+        startDate: startDate ?? existingService.startDate?.toISOString(),
+        endDate: endDate ?? existingService.endDate?.toISOString(),
+        media: media ?? existingMedia,
+      }, res);
+    }
+
     if (
       specialInstructions !== undefined &&
       (!specialInstructions || !specialInstructions.trim())
@@ -930,23 +1235,66 @@ export const updateService = async (
       }
     }
 
-    let discountPercentage = null;
-    if (serviceType === "DISCOUNTED" && actualPrice && discountedPrice) {
+    const effectiveType = serviceType ?? existingService.serviceType;
+    const parsedLat = toOptionalFloat(latitude);
+    const parsedLng = toOptionalFloat(longitude);
+    const nextActualPrice =
+      effectiveType === "FREE"
+        ? null
+        : actualPrice !== undefined
+          ? toNullableFloat(actualPrice)
+          : undefined;
+    const nextDiscountedPrice =
+      effectiveType === "FREE"
+        ? null
+        : discountedPrice !== undefined
+          ? toNullableFloat(discountedPrice)
+          : undefined;
+
+    const effActual =
+      effectiveType === "FREE"
+        ? null
+        : actualPrice !== undefined
+          ? toNullableFloat(actualPrice)
+          : existingService.actualPrice;
+    const effDiscounted =
+      effectiveType === "FREE"
+        ? null
+        : discountedPrice !== undefined
+          ? toNullableFloat(discountedPrice)
+          : existingService.discountedPrice;
+
+    let discountPercentage: number | null = null;
+    if (
+      effectiveType === "DISCOUNTED" &&
+      effActual !== null &&
+      effActual > 0 &&
+      effDiscounted !== null &&
+      effDiscounted >= 0
+    ) {
       discountPercentage = Math.round(
-        ((actualPrice - discountedPrice) / actualPrice) * 100,
+        ((effActual - effDiscounted) / effActual) * 100,
       );
     }
 
     const service = await prisma.service.update({
       where: { id },
       data: {
-        serviceType,
-        serviceDetail,
-        contactNumber,
-        address,
-        city,
-        latitude: parseFloat(latitude.toString()),
-        longitude: parseFloat(longitude.toString()),
+        ...(serviceType !== undefined ? { serviceType } : {}),
+        ...(serviceName !== undefined
+          ? { serviceName: normalizeServiceName(serviceName) }
+          : {}),
+        ...(serviceDetail !== undefined
+          ? { serviceDetail: String(serviceDetail).trim() }
+          : {}),
+        ...(contactNumber !== undefined ? { contactNumber } : {}),
+        ...(secondaryContact !== undefined
+          ? { secondaryContact: normalizeSecondaryContact(secondaryContact) }
+          : {}),
+        ...(address !== undefined ? { address } : {}),
+        ...(city !== undefined ? { city } : {}),
+        ...(parsedLat !== undefined ? { latitude: parsedLat } : {}),
+        ...(parsedLng !== undefined ? { longitude: parsedLng } : {}),
         specialInstructions:
           specialInstructions !== undefined
             ? specialInstructions.trim()
@@ -955,35 +1303,43 @@ export const updateService = async (
           termsAndConditions !== undefined
             ? termsAndConditions.trim()
             : undefined,
-        actualPrice:
-          serviceType === "FREE" ? null : parseFloat(actualPrice.toString()),
-        discountedPrice:
-          serviceType === "FREE"
-            ? null
-            : parseFloat(discountedPrice.toString()),
+        ...(nextActualPrice !== undefined
+          ? { actualPrice: nextActualPrice }
+          : {}),
+        ...(nextDiscountedPrice !== undefined
+          ? { discountedPrice: nextDiscountedPrice }
+          : {}),
         discountPercentage,
-        parentId: serviceType === "FREE" ? parentId || null : null,
-        startDate: startDate ? new Date(startDate) : null,
-        endDate: endDate ? new Date(endDate) : null,
+        ...(parentId !== undefined || effectiveType !== "FREE"
+          ? { parentId: effectiveType === "FREE" ? parentId || null : null }
+          : {}),
+        ...(startDate !== undefined
+          ? { startDate: startDate ? new Date(startDate) : null }
+          : {}),
+        ...(endDate !== undefined
+          ? { endDate: endDate ? new Date(endDate) : null }
+          : {}),
       },
     });
 
-    await prisma.serviceMedia.deleteMany({
-      where: { serviceId: service.id },
-    });
-
-    if (media && Array.isArray(media) && media.length > 0) {
-      await prisma.serviceMedia.createMany({
-        data: media.map((item: any, idx: number) => ({
-          serviceId: service.id,
-          mediaType: item.mediaType === "VIDEO" ? "VIDEO" : "PHOTO",
-          mediaUrl: item.mediaUrl,
-          thumbnailUrl: item.thumbnailUrl || null,
-          order: item.order ?? idx,
-        })),
+    if (media !== undefined) {
+      await prisma.serviceMedia.deleteMany({
+        where: { serviceId: service.id },
       });
+
+      if (Array.isArray(media) && media.length > 0) {
+        await prisma.serviceMedia.createMany({
+          data: media.map((item: any, idx: number) => ({
+            serviceId: service.id,
+            mediaType: item.mediaType === "VIDEO" ? "VIDEO" : "PHOTO",
+            mediaUrl: item.mediaUrl,
+            thumbnailUrl: item.thumbnailUrl || null,
+            order: item.order ?? idx,
+          })),
+        });
+      }
     }
-    if (serviceType === "DISCOUNTED") {
+    if (effectiveType === "DISCOUNTED") {
       const targetSpId = service.serviceProviderId;
       const sp = await prisma.serviceProviderProfile.findUnique({
         where: { id: targetSpId },

@@ -1,8 +1,14 @@
 import { Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import { prisma } from '../lib/prisma';
-import { AppError } from '../utils/helpers';
+import { AppError, resolveServiceDisplayName } from '../utils/helpers';
 import { UserRole, SubscriptionStatus, BookingStatus } from '@prisma/client';
+import {
+  buildActivePublicServiceWhere,
+  DEFAULT_SERVICE_CATEGORIES,
+  ensureDefaultServiceCategories,
+  validateServiceCategoryName,
+} from '../constants/service-categories';
 
 // ============================================
 // ADMIN DASHBOARD & DEMOGRAPHICS HELPERS
@@ -331,9 +337,10 @@ export const getDashboard = async (req: Request, res: Response, next: NextFuncti
 
           return {
             id: s.id,
-            name: s.serviceDetail.split(' - ')[0] || (s.serviceType === 'FREE' ? 'Free Service Pass' : 'Discounted Service Session'),
+            name: resolveServiceDisplayName(s),
+            serviceName: s.serviceName || null,
             spName: s.serviceProvider.businessName,
-            description: s.specialInstructions || s.serviceDetail || 'Service offered by provider',
+            description: s.serviceDetail || s.specialInstructions || 'Service offered by provider',
             type: s.serviceType,
             bookingsCount: s.bookings.length,
             trend,
@@ -375,7 +382,7 @@ export const getDashboard = async (req: Request, res: Response, next: NextFuncti
       orderBy: { createdAt: 'desc' },
       include: {
         customer: { select: { name: true } },
-        service: { select: { serviceDetail: true, serviceProvider: { select: { businessName: true } } } },
+        service: { select: { serviceName: true, serviceType: true, serviceDetail: true, serviceProvider: { select: { businessName: true } } } },
       },
     });
 
@@ -393,7 +400,7 @@ export const getDashboard = async (req: Request, res: Response, next: NextFuncti
         title: b.status === 'USED' 
           ? `Booking Confirmed & Claimed by ${b.service.serviceProvider.businessName}`
           : `New Booking Created by ${b.customer.name}`,
-        subtitle: `${b.service.serviceDetail} • Code: ${b.bookingCode}`,
+        subtitle: `${resolveServiceDisplayName(b.service)} • Code: ${b.bookingCode}`,
         time: b.createdAt.toISOString(),
         icon: b.status === 'USED' ? 'CheckCircle' : 'Ticket',
         badgeColor: b.status === 'USED' ? 'emerald' : 'sky',
@@ -402,7 +409,7 @@ export const getDashboard = async (req: Request, res: Response, next: NextFuncti
         id: `act-s-${s.id}`,
         type: 'CREATED_SERVICE',
         title: `New Service Listed by ${s.serviceProvider.businessName}`,
-        subtitle: `${s.serviceDetail} (${s.serviceType})`,
+        subtitle: `${resolveServiceDisplayName(s)} (${s.serviceType})`,
         time: s.createdAt.toISOString(),
         icon: 'PlusCircle',
         badgeColor: 'amber',
@@ -443,6 +450,193 @@ export const getDashboard = async (req: Request, res: Response, next: NextFuncti
 };
 
 // ============================================
+// SERVICE CATEGORIES (SUPER ADMIN ONBOARDING)
+// ============================================
+const DEFAULT_CATEGORY_NAME_SET = new Set(
+  DEFAULT_SERVICE_CATEGORIES.map((item) => item.name.toLowerCase())
+);
+
+export const getServiceCategories = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const existingCount = await prisma.serviceCategory.count();
+    if (existingCount === 0) {
+      await ensureDefaultServiceCategories(prisma);
+    }
+
+    const [categories, providers, activeServices] = await Promise.all([
+      prisma.serviceCategory.findMany({
+        where: { isActive: true },
+        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+        select: {
+          id: true,
+          name: true,
+          description: true,
+          sortOrder: true,
+          isActive: true,
+          createdAt: true,
+        },
+      }),
+      prisma.serviceProviderProfile.findMany({
+        select: {
+          id: true,
+          serviceCategoryId: true,
+          serviceCategories: { select: { id: true } },
+        },
+      }),
+      prisma.service.findMany({
+        where: buildActivePublicServiceWhere(),
+        select: {
+          id: true,
+          serviceProvider: {
+            select: {
+              serviceCategoryId: true,
+              serviceCategories: { select: { id: true } },
+            },
+          },
+        },
+      }),
+    ]);
+
+    const providerCounts = new Map<string, number>();
+    for (const provider of providers) {
+      const catIds = new Set<string>();
+      if (provider.serviceCategoryId) catIds.add(provider.serviceCategoryId);
+      for (const c of provider.serviceCategories) catIds.add(c.id);
+      for (const catId of catIds) {
+        providerCounts.set(catId, (providerCounts.get(catId) ?? 0) + 1);
+      }
+    }
+
+    const activeServiceCounts = new Map<string, number>();
+    for (const service of activeServices) {
+      const catIds = new Set<string>();
+      if (service.serviceProvider?.serviceCategoryId) {
+        catIds.add(service.serviceProvider.serviceCategoryId);
+      }
+      for (const c of service.serviceProvider?.serviceCategories ?? []) {
+        catIds.add(c.id);
+      }
+      for (const catId of catIds) {
+        activeServiceCounts.set(catId, (activeServiceCounts.get(catId) ?? 0) + 1);
+      }
+    }
+
+    const enrichedCategories = categories.map((cat) => ({
+      ...cat,
+      isDefault: DEFAULT_CATEGORY_NAME_SET.has(cat.name.toLowerCase()),
+      providerCount: providerCounts.get(cat.id) ?? 0,
+      activeServiceCount: activeServiceCounts.get(cat.id) ?? 0,
+    }));
+
+    res.status(200).json({ success: true, categories: enrichedCategories });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const createServiceCategory = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const validation = validateServiceCategoryName(req.body?.name);
+    if (!validation.name) {
+      throw new AppError(validation.error || 'Invalid service category name', 400);
+    }
+    const rawName = validation.name;
+    const rawDescription = typeof req.body?.description === 'string'
+      ? req.body.description.trim().slice(0, 250)
+      : '';
+
+    const existing = await prisma.serviceCategory.findFirst({
+      where: { name: { equals: rawName, mode: 'insensitive' } },
+      select: { id: true, name: true, description: true, sortOrder: true, isActive: true, createdAt: true },
+    });
+
+    if (existing) {
+      if (!existing.isActive) {
+        const reactivated = await prisma.serviceCategory.update({
+          where: { id: existing.id },
+          data: {
+            isActive: true,
+            ...(rawDescription ? { description: rawDescription } : {}),
+          },
+          select: { id: true, name: true, description: true, sortOrder: true, isActive: true, createdAt: true },
+        });
+        res.status(200).json({ success: true, category: reactivated });
+        return;
+      }
+      res.status(200).json({ success: true, category: existing, alreadyExists: true });
+      return;
+    }
+
+    const maxOrder = await prisma.serviceCategory.aggregate({
+      _max: { sortOrder: true },
+    });
+
+    const category = await prisma.serviceCategory.create({
+      data: {
+        name: rawName,
+        description: rawDescription || null,
+        sortOrder: (maxOrder._max.sortOrder ?? 0) + 1,
+        isActive: true,
+      },
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        sortOrder: true,
+        isActive: true,
+        createdAt: true,
+      },
+    });
+
+    res.status(201).json({ success: true, category });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteServiceCategory = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!id) {
+      throw new AppError('Service category ID is required', 400);
+    }
+
+    const existing = await prisma.serviceCategory.findUnique({
+      where: { id },
+      select: { id: true, name: true },
+    });
+
+    if (!existing) {
+      throw new AppError('Service category not found', 404);
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.serviceCategory.update({
+        where: { id },
+        data: { multiProviders: { set: [] } },
+      });
+
+      await tx.serviceProviderProfile.updateMany({
+        where: { serviceCategoryId: id },
+        data: { serviceCategoryId: null },
+      });
+
+      await tx.serviceCategory.delete({
+        where: { id },
+      });
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `Category "${existing.name}" deleted successfully`,
+      deletedId: id,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================
 // SERVICE PROVIDERS
 // ============================================
 export const getProviders = async (req: Request, res: Response, next: NextFunction) => {
@@ -464,6 +658,8 @@ export const getProviders = async (req: Request, res: Response, next: NextFuncti
         { users: { some: { phone: { contains: searchStr } } } },
         { users: { some: { email: { contains: searchStr, mode: 'insensitive' } } } },
         { services: { some: { contactNumber: { contains: searchStr } } } },
+        { serviceCategory: { name: { contains: searchStr, mode: 'insensitive' } } },
+        { serviceCategories: { some: { name: { contains: searchStr, mode: 'insensitive' } } } },
       ];
 
       // If user typed formatted phone e.g. "+91 988...", "988-...", also search by pure digits
@@ -495,6 +691,14 @@ export const getProviders = async (req: Request, res: Response, next: NextFuncti
     const providers = await prisma.serviceProviderProfile.findMany({
       where: whereClause,
       include: {
+        serviceCategory: {
+          select: { id: true, name: true },
+        },
+        serviceCategories: {
+          where: { isActive: true },
+          orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+          select: { id: true, name: true },
+        },
         users: { where: { isDeleted: false } },
         services: {
           where: { isDeleted: false },
@@ -515,6 +719,10 @@ export const getProviders = async (req: Request, res: Response, next: NextFuncti
         daysRemaining = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
       }
 
+      const resolvedCategories = p.serviceCategories.length > 0
+        ? p.serviceCategories
+        : (p.serviceCategory ? [p.serviceCategory] : []);
+
       return {
         id: p.id,
         name: p.businessName,
@@ -529,9 +737,15 @@ export const getProviders = async (req: Request, res: Response, next: NextFuncti
         contactNumber: service?.contactNumber || spUser?.phone || 'No Contact',
         isActive: !p.isDisabled,
         registeredOn: p.createdAt.toISOString(),
+        serviceCategoryId: p.serviceCategoryId || resolvedCategories[0]?.id || null,
+        serviceCategory: resolvedCategories[0] || null,
+        serviceCategoryIds: resolvedCategories.map((c) => c.id),
+        serviceCategories: resolvedCategories,
         services: p.services.map((s) => ({
           id: s.id,
-          name: s.serviceDetail || (s.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service'),
+          name: resolveServiceDisplayName(s),
+          serviceName: s.serviceName || null,
+          serviceDetail: s.serviceDetail,
           type: s.serviceType.toLowerCase(),
           discountPercentage: s.discountPercentage,
         })),
@@ -612,10 +826,24 @@ export const deleteProvider = async (req: Request, res: Response, next: NextFunc
 // Create a new SP Super Admin User (Super Service Provider)
 export const createProvider = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { phone, password, businessName, businessEmail, profilePic, primaryContact, secondaryContact, address, city, latitude, longitude, startDate, endDate } = req.body;
+    const { phone, password, businessName, businessEmail, profilePic, primaryContact, secondaryContact, address, city, latitude, longitude, serviceCategoryId, serviceCategoryIds, startDate, endDate } = req.body;
 
-    if (!phone || !password || !businessName?.trim() || !businessEmail?.trim() || !address?.trim() || !city?.trim() || latitude === undefined || longitude === undefined) {
-      throw new AppError('Phone, password, business name, business email, address, city, latitude, and longitude are all required', 400);
+    const rawCategoryIds: string[] = Array.isArray(serviceCategoryIds)
+      ? serviceCategoryIds.map((id: any) => String(id).trim()).filter(Boolean)
+      : (serviceCategoryId ? [String(serviceCategoryId).trim()] : []);
+    const uniqueCategoryIds = Array.from(new Set(rawCategoryIds));
+
+    if (!phone || !password || !businessName?.trim() || !businessEmail?.trim() || !address?.trim() || !city?.trim() || latitude === undefined || longitude === undefined || uniqueCategoryIds.length === 0) {
+      throw new AppError('Phone, password, business name, business email, at least one service type, address, city, latitude, and longitude are all required', 400);
+    }
+
+    const categories = await prisma.serviceCategory.findMany({
+      where: { id: { in: uniqueCategoryIds }, isActive: true },
+      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+      select: { id: true, name: true },
+    });
+    if (categories.length !== uniqueCategoryIds.length) {
+      throw new AppError('One or more selected service types are invalid or inactive', 400);
     }
 
     const cleanPhone = phone.toString().replace(/\D/g, '').slice(-10);
@@ -659,6 +887,10 @@ export const createProvider = async (req: Request, res: Response, next: NextFunc
           city: city.trim(),
           latitude: parseFloat(latitude.toString()),
           longitude: parseFloat(longitude.toString()),
+          serviceCategoryId: categories[0].id,
+          serviceCategories: {
+            connect: categories.map((c) => ({ id: c.id })),
+          },
         },
       });
 
@@ -702,6 +934,8 @@ export const createProvider = async (req: Request, res: Response, next: NextFunc
         role: newUser.role,
         createdAt: newUser.createdAt,
         serviceProviderId: newUser.serviceProviderId,
+        serviceCategory: categories[0],
+        serviceCategories: categories,
       },
     });
   } catch (error) {
@@ -730,6 +964,8 @@ export const updateProvider = async (req: Request, res: Response, next: NextFunc
       city,
       latitude,
       longitude,
+      serviceCategoryId,
+      serviceCategoryIds,
       newPassword,
     } = req.body;
 
@@ -801,9 +1037,55 @@ export const updateProvider = async (req: Request, res: Response, next: NextFunc
       if (!isNaN(parsedLng)) updateData.longitude = parsedLng;
     }
 
+    if (serviceCategoryIds !== undefined) {
+      const rawIds: string[] = Array.isArray(serviceCategoryIds)
+        ? serviceCategoryIds.map((id: any) => String(id).trim()).filter(Boolean)
+        : [];
+      const uniqueIds = Array.from(new Set(rawIds));
+
+      if (uniqueIds.length === 0) {
+        updateData.serviceCategoryId = null;
+        updateData.serviceCategories = { set: [] };
+      } else {
+        const categories = await prisma.serviceCategory.findMany({
+          where: { id: { in: uniqueIds }, isActive: true },
+          select: { id: true },
+        });
+        if (categories.length !== uniqueIds.length) {
+          throw new AppError('One or more selected service types are invalid or inactive', 400);
+        }
+        updateData.serviceCategoryId = categories[0].id;
+        updateData.serviceCategories = { set: categories.map((c) => ({ id: c.id })) };
+      }
+    } else if (serviceCategoryId !== undefined) {
+      const cleanCategoryId = serviceCategoryId ? serviceCategoryId.toString().trim() : '';
+      if (!cleanCategoryId) {
+        updateData.serviceCategoryId = null;
+        updateData.serviceCategories = { set: [] };
+      } else {
+        const category = await prisma.serviceCategory.findFirst({
+          where: { id: cleanCategoryId, isActive: true },
+          select: { id: true },
+        });
+        if (!category) {
+          throw new AppError('Selected service type is invalid or inactive', 400);
+        }
+        updateData.serviceCategoryId = category.id;
+        updateData.serviceCategories = { set: [{ id: category.id }] };
+      }
+    }
+
     const updated = await prisma.serviceProviderProfile.update({
       where: { id: spId },
       data: updateData,
+      include: {
+        serviceCategory: { select: { id: true, name: true } },
+        serviceCategories: {
+          where: { isActive: true },
+          orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+          select: { id: true, name: true },
+        },
+      },
     });
 
     // Locate the primary SP admin account
@@ -931,6 +1213,12 @@ export const updateProvider = async (req: Request, res: Response, next: NextFunc
         city: updated.city,
         latitude: updated.latitude,
         longitude: updated.longitude,
+        serviceCategoryId: updated.serviceCategoryId || updated.serviceCategories[0]?.id || null,
+        serviceCategory: updated.serviceCategories[0] || updated.serviceCategory || null,
+        serviceCategoryIds: updated.serviceCategories.map((c) => c.id),
+        serviceCategories: updated.serviceCategories.length > 0
+          ? updated.serviceCategories
+          : (updated.serviceCategory ? [updated.serviceCategory] : []),
         isActive: !updated.isDisabled,
       },
     });
@@ -982,7 +1270,7 @@ export const getCustomers = async (req: Request, res: Response, next: NextFuncti
       registeredOn: c.createdAt.toISOString(),
       bookings: c.bookings.map((b) => ({
         bookingId: b.bookingCode,
-        serviceName: b.service?.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service',
+        serviceName: b.service ? resolveServiceDisplayName(b.service) : 'Service',
         serviceType: b.service?.serviceType.toLowerCase() || 'free',
         date: b.bookingDate.toISOString().split('T')[0],
         status: b.status.toLowerCase(),
@@ -1096,7 +1384,7 @@ export const getBookingReport = async (req: Request, res: Response, next: NextFu
           customerName: booking.customer?.name || 'Customer',
           customerPhone: booking.customer?.user?.phone || 'No phone',
           customerEmail: booking.customer?.user?.email || null,
-          serviceName: booking.service?.serviceDetail || 'Service',
+          serviceName: booking.service ? resolveServiceDisplayName(booking.service) : 'Service',
           serviceType: (booking.service?.serviceType || 'FREE').toLowerCase(),
           providerId: booking.service?.serviceProvider?.id || '',
           providerName: booking.service?.serviceProvider?.businessName || 'Service Provider',
@@ -1232,6 +1520,7 @@ export const getExpiryTracking = async (req: Request, res: Response, next: NextF
           where: { isDeleted: false },
           select: {
             id: true,
+            serviceName: true,
             serviceDetail: true,
             serviceType: true,
             serviceMode: true,
@@ -1279,6 +1568,8 @@ export const getExpiryTracking = async (req: Request, res: Response, next: NextF
         servicesCount: p.services.length,
         services: p.services.map((s) => ({
           id: s.id,
+          name: resolveServiceDisplayName(s),
+          serviceName: s.serviceName || null,
           detail: s.serviceDetail,
           type: s.serviceType,
           mode: s.serviceMode,

@@ -10,6 +10,7 @@
     "start:pm2": "pm2 start ecosystem.config.js --env production",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
+    "prisma:migrate:deploy": "prisma migrate deploy",
     "prisma:studio": "prisma studio",
     "prisma:seed": "ts-node prisma/seed.ts",
     "create-admin": "ts-node src/scripts/create-superadmin.ts",
@@ -39,6 +40,7 @@
     "nodemailer": "^8.0.10",
     "qrcode": "^1.5.3",
     "sharp": "^0.33.3",
+    "swagger-ui-express": "^5.0.1",
     "uuid": "^9.0.1",
     "zod": "^3.23.8"
   },
@@ -53,6 +55,7 @@
     "@types/node": "^20.12.12",
     "@types/nodemailer": "^8.0.0",
     "@types/qrcode": "^1.5.5",
+    "@types/swagger-ui-express": "^4.1.8",
     "@types/uuid": "^9.0.8",
     "eslint": "^9.3.0",
     "nodemon": "^3.1.0",

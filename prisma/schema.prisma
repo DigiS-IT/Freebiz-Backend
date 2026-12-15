@@ -27,6 +27,12 @@ enum ServiceType {
   DISCOUNTED
 }
 
+enum ServiceApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
 enum BookingStatus {
   BOOKED
   USED
@@ -164,40 +170,65 @@ model SuperAdminProfile {
 }
 
 // ============================================
+// SERVICE CATEGORY (MASTER REFERENCE TABLE)
+// ============================================
+
+model ServiceCategory {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?  @db.Text
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  providers      ServiceProviderProfile[]
+  multiProviders ServiceProviderProfile[] @relation("ProviderServiceCategories")
+
+  @@index([isActive, sortOrder])
+}
+
+// ============================================
 // SERVICE PROVIDER TABLES
 // ============================================
 
 model ServiceProviderProfile {
-  id               String    @id @default(uuid())
-  businessName     String
-  businessEmail    String?
-  profilePic       String?
-  primaryContact   String?
-  secondaryContact String?
-  address          String?   @db.Text
-  city             String?
-  latitude         Float?
-  longitude        Float?
-  isDisabled       Boolean   @default(false)
-  disabledAt       DateTime?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  id                String    @id @default(uuid())
+  businessName      String
+  businessEmail     String?
+  profilePic        String?
+  primaryContact    String?
+  secondaryContact  String?
+  address           String?   @db.Text
+  city              String?
+  latitude          Float?
+  longitude         Float?
+  serviceCategoryId String?
+  isDisabled        Boolean   @default(false)
+  disabledAt        DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   // Relations
-  users         User[]
-  services      Service[]
-  subscriptions Subscription[]
+  serviceCategory   ServiceCategory?  @relation(fields: [serviceCategoryId], references: [id], onDelete: SetNull)
+  serviceCategories ServiceCategory[] @relation("ProviderServiceCategories")
+  users             User[]
+  services          Service[]
+  subscriptions     Subscription[]
 
   @@index([isDisabled])
   @@index([businessName])
+  @@index([serviceCategoryId])
 }
 
 model Service {
   id                  String      @id @default(uuid())
   serviceProviderId   String
   serviceType         ServiceType // FREE or DISCOUNTED
+  serviceName         String?     @db.VarChar(50)
   serviceDetail       String      @db.Text
   contactNumber       String
+  secondaryContact    String?
   address             String      @db.Text
   city                String
   latitude            Float
@@ -235,6 +266,25 @@ model Service {
   @@index([serviceType])
   @@index([latitude, longitude])
   @@index([parentId])
+}
+
+model ServiceApprovalRequest {
+  id                String                @id @default(uuid())
+  serviceId         String?
+  serviceProviderId String
+  submittedById     String
+  reviewedById      String?
+  status            ServiceApprovalStatus @default(PENDING)
+  requestType       String
+  payload           Json
+  reviewComment     String?               @db.Text
+  submittedAt       DateTime              @default(now())
+  reviewedAt        DateTime?
+  updatedAt         DateTime              @updatedAt
+
+  @@index([status, submittedAt])
+  @@index([serviceProviderId, status])
+  @@index([serviceId, submittedAt])
 }
 
 model ServiceMedia {

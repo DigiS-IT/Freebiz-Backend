@@ -57,7 +57,8 @@ export const getSpDashboard = async (req: AuthRequest, res: Response, next: Next
       const cancelledCount = s.bookings.filter((b) => b.status === 'CANCELLED').length;
       return {
         id: s.id,
-        name: s.serviceDetail.split(' - ')[0] || (s.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service'),
+        name: resolveServiceDisplayName(s),
+        serviceName: s.serviceName?.trim() || null,
         type: s.serviceType.toLowerCase(),
         totalSlotCount,
         bookedCount,
@@ -238,7 +239,18 @@ export const getSpBookings = async (req: AuthRequest, res: Response, next: NextF
       },
       orderBy: { createdAt: 'desc' }
     });
-    res.status(200).json({ success: true, data: bookings });
+    const formattedBookings = bookings.map((b) => ({
+      ...b,
+      service: b.service
+        ? {
+            ...b.service,
+            name: resolveServiceDisplayName(b.service),
+            serviceName: resolveServiceDisplayName(b.service),
+            explicitServiceName: b.service.serviceName?.trim() || null,
+          }
+        : null,
+    }));
+    res.status(200).json({ success: true, data: formattedBookings });
   } catch (error) {
     next(error);
   }
@@ -380,9 +392,11 @@ export const getSpProfile = async (req: AuthRequest, res: Response, next: NextFu
           where: { isDeleted: false },
           select: {
             id: true,
+            serviceName: true,
             serviceDetail: true,
             serviceType: true,
             contactNumber: true,
+            secondaryContact: true,
             isActive: true,
           },
         },
@@ -444,6 +458,12 @@ export const getSpProfile = async (req: AuthRequest, res: Response, next: NextFu
     // existing service instead of ServiceProviderProfile.primaryContact.
     const primaryContact =
       provider.primaryContact || provider.users[0]?.phone || provider.services[0]?.contactNumber || null;
+    // Keep the business secondary contact in a consistent phone format for
+    // consumers such as the Service Details form's "Get Secondary Contact" action.
+    const secondaryContactDigits = provider.secondaryContact?.replace(/\D/g, '') || '';
+    const secondaryContact = secondaryContactDigits
+      ? secondaryContactDigits.slice(-10)
+      : null;
     const currentAccount = await prisma.user.findUnique({
       where: { id: req.user!.id },
       select: { profilePic: true },
@@ -455,7 +475,7 @@ export const getSpProfile = async (req: AuthRequest, res: Response, next: NextFu
         id: provider.id,
         businessName: provider.businessName,
         primaryContact,
-        secondaryContact: provider.secondaryContact,
+        secondaryContact,
         address: provider.address,
         city: provider.city,
         latitude: provider.latitude,
@@ -468,7 +488,11 @@ export const getSpProfile = async (req: AuthRequest, res: Response, next: NextFu
         totalBookings,
         avgRating,
         totalReviews,
-        services: provider.services,
+        services: provider.services.map((s) => ({
+          ...s,
+          name: resolveServiceDisplayName(s),
+          serviceName: s.serviceName?.trim() || null,
+        })),
         subscription: provider.subscriptions[0] || null,
         subscriptionInfo,
       }
@@ -606,7 +630,8 @@ export const getSpSlots = async (req: AuthRequest, res: Response, next: NextFunc
 
     const allSlots: any[] = [];
     const formatted = services.map((s) => {
-      const serviceName = s.serviceDetail || (s.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service');
+      const explicitServiceName = s.serviceName?.trim() || null;
+      const serviceName = resolveServiceDisplayName(s);
       const serviceType = s.serviceType.toLowerCase();
       const serviceLogo = s.media.find(m => m.mediaType === 'PHOTO')?.thumbnailUrl || s.media.find(m => m.mediaType === 'PHOTO')?.mediaUrl || s.media[0]?.mediaUrl || null;
 
@@ -644,7 +669,7 @@ export const getSpSlots = async (req: AuthRequest, res: Response, next: NextFunc
       return {
         id: s.id,
         name: serviceName,
-        serviceName,
+        serviceName: explicitServiceName,
         serviceDetail: s.serviceDetail,
         type: serviceType,
         serviceType,
@@ -653,6 +678,7 @@ export const getSpSlots = async (req: AuthRequest, res: Response, next: NextFunc
         discountedPrice: s.discountedPrice,
         discountPercentage: s.discountPercentage,
         contactNumber: s.contactNumber,
+        secondaryContact: s.secondaryContact || null,
         address: s.address,
         city: s.city,
         latitude: s.latitude,
@@ -800,7 +826,11 @@ export const createSpSlot = async (req: AuthRequest, res: Response, next: NextFu
             perPersonMaxRegistration: schedule.perPersonMaxRegistration,
             weeklySchedule: schedule.weeklySchedule as unknown as Prisma.InputJsonValue,
             timeSlots: schedule.timeSlots as unknown as Prisma.InputJsonValue,
-          } : {}),
+          } : {
+            slotIntervalMinutes: 60,
+            perSlotCount: 1,
+            perPersonMaxRegistration: Number(perPersonMaxRegistration ?? 1),
+          }),
           isActive: true,
         },
       });
@@ -938,6 +968,7 @@ export const updateSpSlot = async (req: AuthRequest, res: Response, next: NextFu
         } : intervalEnabled === false ? {
           slotIntervalMinutes: 60,
           perSlotCount: 1,
+          perPersonMaxRegistration: Number(perPersonMaxRegistration ?? 1),
           weeklySchedule: Prisma.DbNull,
           timeSlots: Prisma.DbNull,
         } : {}),
@@ -973,6 +1004,60 @@ export const updateSpSlot = async (req: AuthRequest, res: Response, next: NextFu
         updatedAt: updated.updatedAt.toISOString(),
       },
       totalCount: counts.totalCount,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// Delete a slot (soft-delete only the slot, NOT the service)
+export const deleteSpSlot = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const spId = req.user!.serviceProviderId;
+    if (!spId) {
+      throw new AppError('Service provider profile not found', 400);
+    }
+
+    const { id } = req.params;
+    if (!id) {
+      throw new AppError('Slot ID is required', 400);
+    }
+
+    // Verify slot belongs to SP's service
+    const slot = await prisma.serviceSlot.findFirst({
+      where: {
+        id,
+        service: { serviceProviderId: spId },
+        isDeleted: false,
+      },
+      include: {
+        service: { select: { id: true, serviceName: true, serviceDetail: true, serviceType: true } },
+      },
+    });
+
+    if (!slot) {
+      throw new AppError('Slot not found or unauthorized', 404);
+    }
+
+    const now = new Date();
+
+    // Soft-delete only the slot, NOT the service
+    await prisma.serviceSlot.update({
+      where: { id },
+      data: {
+        isActive: false,
+        isDeleted: true,
+        deletedAt: now,
+      },
+    });
+
+    res.status(200).json({
+      success: true,
+      message: 'Slot deleted successfully',
+      slot: {
+        id: slot.id,
+        serviceId: slot.serviceId,
+      },
     });
   } catch (error) {
     next(error);

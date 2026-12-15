@@ -93,7 +93,15 @@ export const verifyOtp = async (req: Request, res: Response, next: NextFunction)
     // Check if OTP is a Firebase ID Token (starts with JWT header 'eyJ')
     if (otp && otp.startsWith('eyJ')) {
       // Verify Firebase ID Token
-      const decodedToken = await getFirebaseAuth().verifyIdToken(otp);
+      let decodedToken;
+      try {
+        decodedToken = await getFirebaseAuth().verifyIdToken(otp);
+      } catch (firebaseError: any) {
+        throw new AppError(
+          firebaseError?.message || 'Invalid or expired Firebase verification token. Please request a new OTP.',
+          401
+        );
+      }
       const rawPhone = decodedToken.phone_number || '';
       
       if (!rawPhone) {
@@ -161,39 +169,48 @@ export const verifyOtp = async (req: Request, res: Response, next: NextFunction)
         },
         include: { customerProfile: true, serviceProvider: true },
       });
-    } else if (name && name.trim()) {
-      user = await prisma.user.update({
-        where: { id: user.id },
-        data: { name: name.trim() },
-        include: { customerProfile: true, serviceProvider: true },
-      });
+    } else {
+      if (!user.isActive || user.isDeleted) {
+        throw new AppError('Your account has been disabled. Please contact support.', 403);
+      }
+      if (user.role !== 'CUSTOMER') {
+        throw new AppError(
+          'This phone number is already registered as a Service Provider or Admin. Please use Service Provider login or another mobile number for Customer login.',
+          400
+        );
+      }
+      if (name && name.trim()) {
+        user = await prisma.user.update({
+          where: { id: user.id },
+          data: { name: name.trim() },
+          include: { customerProfile: true, serviceProvider: true },
+        });
+      }
     }
 
     // Create or update customer profile if customer
     let customerProfile = user.customerProfile;
     
-    if (user.role === 'CUSTOMER') {
-      const cleanName = name ? name.trim() : (user.name || 'User');
-      if (!customerProfile) {
-        customerProfile = await prisma.customerProfile.create({
-          data: {
-            userId: user.id,
-            name: cleanName,
-            age: age ? parseInt(age) : null,
-            gender: gender || null,
-            isProfileComplete: Boolean(cleanName && cleanName !== 'User'),
-          },
-        });
-      } else if (name || age || gender) {
-        customerProfile = await prisma.customerProfile.update({
-          where: { id: customerProfile.id },
-          data: {
-            ...(name && { name: name.trim(), isProfileComplete: true }),
-            ...(age && { age: parseInt(age) }),
-            ...(gender && { gender }),
-          },
-        });
-      }
+    const cleanName = name ? name.trim() : (user.name || 'User');
+    if (!customerProfile) {
+      customerProfile = await prisma.customerProfile.create({
+        data: {
+          userId: user.id,
+          name: cleanName,
+          age: age ? parseInt(age) : null,
+          gender: gender || null,
+          isProfileComplete: Boolean(cleanName && cleanName !== 'User'),
+        },
+      });
+    } else if (name || age || gender) {
+      customerProfile = await prisma.customerProfile.update({
+        where: { id: customerProfile.id },
+        data: {
+          ...(name && { name: name.trim(), isProfileComplete: true }),
+          ...(age && { age: parseInt(age) }),
+          ...(gender && { gender }),
+        },
+      });
     }
 
     // Generate JWT tokens
@@ -211,6 +228,7 @@ export const verifyOtp = async (req: Request, res: Response, next: NextFunction)
       data: {
         user: {
           id: user.id,
+          name: user.name || customerProfile?.name || null,
           phone: user.phone,
           role: user.role,
           profile: customerProfile,
@@ -240,8 +258,10 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
     const phoneDigitsOnly = cleanUserId.replace(/\D/g, '');
     const phoneSuffix = phoneDigitsOnly.length >= 7 ? phoneDigitsOnly.slice(-10) : '';
 
-    // Find user by ID, phone (exact or suffix match), email, OR service provider details
-    let user = await prisma.user.findFirst({
+    const source = (req.body as any).source;
+
+    // Find all matching users by ID, phone (exact or suffix match), email, OR service provider details
+    let candidates = await prisma.user.findMany({
       where: {
         OR: [
           { id: cleanUserId },
@@ -277,8 +297,8 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
       },
     });
 
-    // Fallback: If user not found directly, check if a ServiceProviderProfile matches cleanUserId and fetch its linked user
-    if (!user) {
+    // Fallback: If no user found directly, check if a ServiceProviderProfile matches cleanUserId and fetch its linked users
+    if (candidates.length === 0) {
       const spProfile = await prisma.serviceProviderProfile.findFirst({
         where: {
           OR: [
@@ -292,32 +312,60 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
             ] : [])
           ]
         },
-        include: { users: true },
+        include: {
+          users: {
+            include: {
+              serviceProvider: true,
+              superAdminProfile: true,
+            },
+          },
+        },
       });
 
       if (spProfile && spProfile.users.length > 0) {
-        user = await prisma.user.findUnique({
-          where: { id: spProfile.users[0].id },
-          include: {
-            serviceProvider: true,
-            superAdminProfile: true,
-          },
-        });
+        candidates = spProfile.users;
       }
     }
 
-    if (!user) {
+    if (candidates.length === 0) {
       throw new AppError('No account found for this mobile number or user ID. Please check your credentials.', 401);
+    }
+
+    // Prefer non-CUSTOMER accounts if multiple roles share a phone/email
+    const nonCustomerCandidates = candidates.filter((c) => c.role !== 'CUSTOMER');
+    let pool = nonCustomerCandidates.length > 0 ? nonCustomerCandidates : candidates;
+
+    // For web logins, try non-MOBILE_SP accounts first when multiple accounts share an identifier,
+    // while still keeping MOBILE_SP accounts eligible to sign in with read-only staff access.
+    if (source === 'web') {
+      pool = [...pool].sort((a, b) => {
+        const aIsStaff = a.role === 'MOBILE_SP' ? 1 : 0;
+        const bIsStaff = b.role === 'MOBILE_SP' ? 1 : 0;
+        return aIsStaff - bIsStaff;
+      });
+    }
+
+    const cleanPassword = password.toString();
+    const trimmedPassword = cleanPassword.trim();
+
+    let user = pool[0];
+    let isPasswordValid = false;
+
+    for (const candidate of pool) {
+      if (!candidate.isActive || !candidate.password) continue;
+      let matched = await bcrypt.compare(cleanPassword, candidate.password);
+      if (!matched && trimmedPassword !== cleanPassword) {
+        matched = await bcrypt.compare(trimmedPassword, candidate.password);
+      }
+      if (matched) {
+        user = candidate;
+        isPasswordValid = true;
+        break;
+      }
     }
 
     if (user.role === 'CUSTOMER') {
       throw new AppError('Please use OTP login for customer accounts', 400);
-    }
-
-    // Block MOBILE_SP (staff) from logging in via the web portal
-    const source = (req.body as any).source;
-    if (source === 'web' && user.role === 'MOBILE_SP') {
-      throw new AppError('Staff Service Provider accounts can only log in via the FreeBie mobile app.', 403);
     }
 
     if (!user.isActive) {
@@ -326,13 +374,6 @@ export const login = async (req: Request, res: Response, next: NextFunction) => 
 
     if (!user.password) {
       throw new AppError('This account does not have a password configured. Please contact your administrator.', 401);
-    }
-
-    // Verify password (check raw and trimmed password)
-    const cleanPassword = password.toString();
-    let isPasswordValid = await bcrypt.compare(cleanPassword, user.password);
-    if (!isPasswordValid && cleanPassword.trim() !== cleanPassword) {
-      isPasswordValid = await bcrypt.compare(cleanPassword.trim(), user.password);
     }
 
     if (!isPasswordValid) {
@@ -800,6 +841,9 @@ export const magicVerify = async (req: Request, res: Response, next: NextFunctio
       data: {
         user: {
           id: user.id,
+          name: user.name || (user.role === 'SUPER_ADMIN'
+            ? user.superAdminProfile?.name
+            : user.serviceProvider?.businessName) || '',
           phone: user.phone,
           role: user.role,
           mustChangePassword: user.mustChangePassword,

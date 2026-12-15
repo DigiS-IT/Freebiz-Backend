@@ -6,7 +6,17 @@ export const notFoundHandler = (req: Request, res: Response, next: NextFunction)
   next(error);
 };
 
-export const errorHandler = async (err: Error, req: Request, res: Response, next: NextFunction) => {
+export const errorHandler = async (err: Error, req: Request, res: Response, _next: NextFunction) => {
+  // Always log the real underlying error in the backend console/logs
+  console.error('Error:', {
+    method: req.method,
+    url: req.originalUrl,
+    message: err.message,
+    statusCode: err instanceof AppError ? err.statusCode : 500,
+    code: err instanceof AppError ? err.code : 'INTERNAL_ERROR',
+    stack: err.stack,
+  });
+
   let error = err;
 
   if (!(err instanceof AppError)) {
@@ -18,14 +28,6 @@ export const errorHandler = async (err: Error, req: Request, res: Response, next
 
   const appError = error as AppError;
 
-  // Log error for debugging
-  console.error('Error:', {
-    message: appError.message,
-    statusCode: appError.statusCode,
-    code: appError.code,
-    stack: process.env.NODE_ENV === 'development' ? appError.stack : undefined,
-  });
-
   // Send error response
   res.status(appError.statusCode).json({
     success: false,
@@ -35,6 +37,4 @@ export const errorHandler = async (err: Error, req: Request, res: Response, next
       details: appError.details || undefined,
     },
   });
-
-  next();
 };

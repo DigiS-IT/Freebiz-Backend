@@ -1,6 +1,6 @@
 import nodemailer from 'nodemailer';
 
-export const sendMail = async (to: string, subject: string, html: string) => {
+export const sendMail = async (to: string, subject: string, html: string, replyTo?: string) => {
   const host = process.env.SMTP_HOST?.trim();
   const port = parseInt(process.env.SMTP_PORT || '587');
   const user = process.env.SMTP_USER?.replace(/[\r\n"']/g, '').trim();
@@ -66,6 +66,7 @@ export const sendMail = async (to: string, subject: string, html: string) => {
     const info = await transporter.sendMail({
       from,
       to,
+      ...(replyTo ? { replyTo } : {}),
       subject,
       html,
     });

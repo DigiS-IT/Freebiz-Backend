@@ -14,15 +14,32 @@ export interface AuthRequest extends Request {
   };
 }
 
+/**
+ * Extracts a raw JWT from the Authorization header, stripping accidental
+ * duplicate "Bearer " prefixes, surrounding quotes, and whitespace.
+ */
+function extractBearerToken(authHeader?: string): string | null {
+  if (!authHeader || !/^bearer\s+/i.test(authHeader)) {
+    return null;
+  }
+
+  let token = authHeader.trim();
+  while (/^bearer\s+/i.test(token)) {
+    token = token.replace(/^bearer\s+/i, '').trim();
+  }
+  token = token.replace(/^["']|["']$/g, '').trim();
+
+  return token.length > 0 ? token : null;
+}
+
 export const authenticate = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const authHeader = req.headers.authorization;
-    
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    const token = extractBearerToken(req.headers.authorization);
+
+    if (!token) {
       throw new AppError('Please provide a valid authentication token', 401);
     }
 
-    const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, process.env.JWT_SECRET!) as {
       id: string;
       phone: string;
@@ -52,13 +69,12 @@ export const authenticate = async (req: AuthRequest, res: Response, next: NextFu
 
 export const optionalAuthenticate = async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
-    const authHeader = req.headers.authorization;
-    
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    const token = extractBearerToken(req.headers.authorization);
+
+    if (!token) {
       return next();
     }
 
-    const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, process.env.JWT_SECRET!) as {
       id: string;
       phone: string;

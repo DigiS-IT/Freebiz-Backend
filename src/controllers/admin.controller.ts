@@ -737,18 +737,34 @@ export const getProviders = async (req: Request, res: Response, next: NextFuncti
         contactNumber: service?.contactNumber || spUser?.phone || 'No Contact',
         isActive: !p.isDisabled,
         registeredOn: p.createdAt.toISOString(),
-        serviceCategoryId: p.serviceCategoryId || resolvedCategories[0]?.id || null,
-        serviceCategory: resolvedCategories[0] || null,
-        serviceCategoryIds: resolvedCategories.map((c) => c.id),
-        serviceCategories: resolvedCategories,
-        services: p.services.map((s) => ({
-          id: s.id,
-          name: resolveServiceDisplayName(s),
-          serviceName: s.serviceName || null,
-          serviceDetail: s.serviceDetail,
-          type: s.serviceType.toLowerCase(),
-          discountPercentage: s.discountPercentage,
-        })),
+        services: p.services.map((s) => {
+          const now = new Date();
+          const slots = (s.slots || []).map((slot) => {
+            const startDate = slot.startDate ? new Date(slot.startDate) : null;
+            const endDate = slot.endDate ? new Date(slot.endDate) : null;
+            const isActive = Boolean(slot.isActive);
+            let status = 'Inactive';
+            if (isActive) {
+              if (endDate && endDate < now) status = 'Expired';
+              else if (startDate && startDate > now) status = 'Upcoming';
+              else status = 'Active';
+            }
+            return {
+              id: slot.id,
+              startDate: startDate ? startDate.toISOString().split('T')[0] : null,
+              endDate: endDate ? endDate.toISOString().split('T')[0] : null,
+              isActive,
+              status,
+            };
+          });
+          return {
+            id: s.id,
+            name: s.serviceDetail || (s.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service'),
+            type: s.serviceType.toLowerCase(),
+            discountPercentage: s.discountPercentage,
+            slots,
+          };
+        }),
         subscription: activeSub
           ? {
               id: activeSub.id,

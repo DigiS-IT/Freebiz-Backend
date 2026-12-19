@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import { prisma } from '../lib/prisma';
-import { AppError, resolveServiceDisplayName } from '../utils/helpers';
+import { AppError, appTodayUtcDate, resolveServiceDisplayName } from '../utils/helpers';
 import { UserRole, SubscriptionStatus, BookingStatus } from '@prisma/client';
 import {
   buildActivePublicServiceWhere,
@@ -702,12 +702,35 @@ export const getProviders = async (req: Request, res: Response, next: NextFuncti
         users: { where: { isDeleted: false } },
         services: {
           where: { isDeleted: false },
-          include: { slots: { where: { isDeleted: false } } },
+          include: {
+            slots: { where: { isDeleted: false } },
+            _count: { select: { bookings: true } },
+          },
         },
         subscriptions: { orderBy: { createdAt: 'desc' }, take: 1 },
       },
       orderBy: { createdAt: 'desc' },
     });
+
+    const providerIds = providers.map((p) => p.id);
+    const bookingsByProvider = new Map<string, number>();
+    if (providerIds.length > 0) {
+      const bookingServices = await prisma.service.findMany({
+        where: { serviceProviderId: { in: providerIds } },
+        select: {
+          serviceProviderId: true,
+          _count: { select: { bookings: true } },
+        },
+      });
+      for (const svc of bookingServices) {
+        bookingsByProvider.set(
+          svc.serviceProviderId,
+          (bookingsByProvider.get(svc.serviceProviderId) ?? 0) + svc._count.bookings,
+        );
+      }
+    }
+
+    const todayUtc = appTodayUtcDate();
 
     const formatted = providers.map((p) => {
       const spUser = p.users[0];
@@ -719,9 +742,16 @@ export const getProviders = async (req: Request, res: Response, next: NextFuncti
         daysRemaining = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
       }
 
-      const resolvedCategories = p.serviceCategories.length > 0
-        ? p.serviceCategories
-        : (p.serviceCategory ? [p.serviceCategory] : []);
+      const resolvedCategoryMap = new Map<string, { id: string; name: string }>();
+      for (const c of p.serviceCategories) {
+        resolvedCategoryMap.set(c.id, c);
+      }
+      if (p.serviceCategory && !resolvedCategoryMap.has(p.serviceCategory.id)) {
+        resolvedCategoryMap.set(p.serviceCategory.id, p.serviceCategory);
+      }
+      const resolvedCategories = Array.from(resolvedCategoryMap.values());
+      const totalBookings = bookingsByProvider.get(p.id)
+        ?? p.services.reduce((sum, s) => sum + (s._count?.bookings ?? 0), 0);
 
       return {
         id: p.id,
@@ -737,16 +767,21 @@ export const getProviders = async (req: Request, res: Response, next: NextFuncti
         contactNumber: service?.contactNumber || spUser?.phone || 'No Contact',
         isActive: !p.isDisabled,
         registeredOn: p.createdAt.toISOString(),
+        serviceCategoryId: p.serviceCategoryId || resolvedCategories[0]?.id || null,
+        serviceCategory: resolvedCategories[0] || null,
+        serviceCategoryIds: resolvedCategories.map((c) => c.id),
+        serviceCategories: resolvedCategories,
+        totalBookings,
+        bookingsCount: totalBookings,
         services: p.services.map((s) => {
-          const now = new Date();
           const slots = (s.slots || []).map((slot) => {
             const startDate = slot.startDate ? new Date(slot.startDate) : null;
             const endDate = slot.endDate ? new Date(slot.endDate) : null;
             const isActive = Boolean(slot.isActive);
             let status = 'Inactive';
             if (isActive) {
-              if (endDate && endDate < now) status = 'Expired';
-              else if (startDate && startDate > now) status = 'Upcoming';
+              if (endDate && endDate < todayUtc) status = 'Expired';
+              else if (startDate && startDate > todayUtc) status = 'Upcoming';
               else status = 'Active';
             }
             return {
@@ -759,9 +794,12 @@ export const getProviders = async (req: Request, res: Response, next: NextFuncti
           });
           return {
             id: s.id,
-            name: s.serviceDetail || (s.serviceType === 'FREE' ? 'Free Service' : 'Discounted Service'),
+            name: resolveServiceDisplayName(s),
+            serviceName: s.serviceName || null,
+            serviceDetail: s.serviceDetail,
             type: s.serviceType.toLowerCase(),
             discountPercentage: s.discountPercentage,
+            bookingsCount: s._count?.bookings ?? 0,
             slots,
           };
         }),
@@ -770,7 +808,7 @@ export const getProviders = async (req: Request, res: Response, next: NextFuncti
               id: activeSub.id,
               startDate: activeSub.startDate.toISOString().split('T')[0],
               endDate: activeSub.endDate.toISOString().split('T')[0],
-              isActive: activeSub.status === SubscriptionStatus.ACTIVE && activeSub.endDate >= new Date(),
+              isActive: activeSub.status === SubscriptionStatus.ACTIVE && activeSub.endDate >= todayUtc,
               daysRemaining,
             }
           : null,

@@ -19,9 +19,10 @@ router.post('/change-password', authenticate, validateRequest(changePasswordSche
 // Token refresh
 router.post('/refresh-token', authController.refreshToken);
 
-// Get current user profile
+// Get / update / delete current user profile
 router.get('/me', authenticate, authController.getCurrentUser);
 router.put('/me', authenticate, authController.updateCurrentUser);
+router.delete('/me', authenticate, authController.deleteCurrentUser);
 
 // Logout
 router.post('/logout', authenticate, authController.logout);

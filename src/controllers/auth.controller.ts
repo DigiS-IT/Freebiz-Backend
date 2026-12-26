@@ -608,6 +608,48 @@ export const updateCurrentUser = async (req: AuthRequest, res: Response, next: N
 };
 
 // ============================================
+// DELETE CURRENT USER ACCOUNT
+// ============================================
+
+export const deleteCurrentUser = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const userId = req.user!.id;
+    const existing = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, phone: true, email: true, isDeleted: true },
+    });
+
+    if (!existing || existing.isDeleted) {
+      throw new AppError('User account not found', 404);
+    }
+
+    const suffix = `deleted_${Date.now()}_${userId.slice(0, 8)}`;
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: {
+        isDeleted: true,
+        isActive: false,
+        deletedAt: new Date(),
+        name: 'Deleted User',
+        phone: `${suffix}_${existing.phone}`,
+        email: existing.email ? `${suffix}_${existing.email}` : null,
+        profilePic: null,
+        magicToken: null,
+        magicTokenExpires: null,
+      },
+    });
+
+    res.status(200).json({
+      success: true,
+      message: 'Account deleted successfully',
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ============================================
 // LOGOUT
 // ============================================
 
